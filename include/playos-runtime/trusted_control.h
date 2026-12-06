@@ -147,6 +147,11 @@ int playos_trusted_disconnect_network(int fd, char *json_buf, size_t bufsz);
 /** {"v":1,"type":"NetworkStatus"} → NetworkStatusReport{state,ssid,ip,…} */
 int playos_trusted_network_status(int fd, char *json_buf, size_t bufsz);
 
+/** {"v":1,"type":"ForgetNetwork","ssid":…} → ForgetNetworkAck | …Error
+ *  Deletes the stored profile so the next connect asks for the key (S48). */
+int playos_trusted_forget_network(int fd, const char *ssid, char *json_buf,
+                                  size_t bufsz);
+
 /* ── System time (Sprint 47, ADR-0017) ─────────────────────────────────
  * The device clock is owned by init: components ask it for the status or for
  * a sync and never run NTP themselves. All three reply with TimeStatusResult:

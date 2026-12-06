@@ -23,6 +23,7 @@
 /* ── Internal helpers ────────────────────────────────────────────── */
 
 /** Default control socket path. */
+#define PLAYOS_NET_FIELDS_MAX 320
 #define CONTROL_SOCK_PATH "/run/playos/control.sock"
 
 /** Max frame buffer: header + 64 KiB body. */
@@ -338,6 +339,29 @@ playos_trusted_disconnect_network(int fd, char *json_buf, size_t bufsz)
     if (playos_ipc_message_from_type(PLAYOS_IPC_PROTOCOL_VERSION,
                                      PLAYOS_IPC_TYPE_DISCONNECT_NETWORK,
                                      NULL, &msg) != 0)
+        return -1;
+
+    int ret = send_and_recv(&msg, json_buf, bufsz);
+    playos_ipc_message_free(&msg);
+    return ret;
+}
+
+int
+playos_trusted_forget_network(int fd, const char *ssid, char *json_buf,
+                              size_t bufsz)
+{
+    (void)fd;
+
+    char fields[PLAYOS_NET_FIELDS_MAX];
+    struct playos_ipc_message msg;
+
+    if (!ssid || !ssid[0])
+        return -1;
+    snprintf(fields, sizeof(fields), "\"ssid\":\"%s\"", ssid);
+    memset(&msg, 0, sizeof(msg));
+    if (playos_ipc_message_from_type(PLAYOS_IPC_PROTOCOL_VERSION,
+                                     PLAYOS_IPC_TYPE_FORGET_NETWORK,
+                                     fields, &msg) != 0)
         return -1;
 
     int ret = send_and_recv(&msg, json_buf, bufsz);
