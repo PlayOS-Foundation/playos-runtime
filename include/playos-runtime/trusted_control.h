@@ -147,6 +147,24 @@ int playos_trusted_disconnect_network(int fd, char *json_buf, size_t bufsz);
 /** {"v":1,"type":"NetworkStatus"} → NetworkStatusReport{state,ssid,ip,…} */
 int playos_trusted_network_status(int fd, char *json_buf, size_t bufsz);
 
+/* ── System time (Sprint 47, ADR-0017) ─────────────────────────────────
+ * The device clock is owned by init: components ask it for the status or for
+ * a sync and never run NTP themselves. All three reply with TimeStatusResult:
+ * {"v":1,"synced":bool,"source":"ntp|firmware|floor|manual|none",
+ *  "at":epoch,"offset_ms":int,"last_sync":epoch,"reason":string|null}
+ * NTP is unauthenticated, so this never substitutes for signature checks. */
+
+/** {"v":1,"type":"TimeStatus"} → TimeStatusResult */
+int playos_trusted_time_status(int fd, char *json_buf, size_t bufsz);
+
+/** {"v":1,"type":"SyncClock","force":0|1} → TimeStatusResult (after arming) */
+int playos_trusted_sync_clock(int fd, int force, char *json_buf, size_t bufsz);
+
+/** {"v":1,"type":"SetClock","epoch":<unix>} → TimeStatusResult
+ *  Manual time is reported as source:"manual" and is not authoritative. */
+int playos_trusted_set_clock(int fd, long long epoch, char *json_buf,
+                             size_t bufsz);
+
 /**
  * Request system shutdown via IPC.
  *

@@ -363,6 +363,63 @@ playos_trusted_network_status(int fd, char *json_buf, size_t bufsz)
 }
 
 int
+playos_trusted_time_status(int fd, char *json_buf, size_t bufsz)
+{
+    (void)fd;
+
+    struct playos_ipc_message msg;
+    memset(&msg, 0, sizeof(msg));
+    if (playos_ipc_message_from_type(PLAYOS_IPC_PROTOCOL_VERSION,
+                                     PLAYOS_IPC_TYPE_TIME_STATUS,
+                                     NULL, &msg) != 0)
+        return -1;
+
+    int ret = send_and_recv(&msg, json_buf, bufsz);
+    playos_ipc_message_free(&msg);
+    return ret;
+}
+
+int
+playos_trusted_sync_clock(int fd, int force, char *json_buf, size_t bufsz)
+{
+    (void)fd;
+
+    char fields[48];
+    struct playos_ipc_message msg;
+
+    snprintf(fields, sizeof(fields), "\"force\":%d", force ? 1 : 0);
+    memset(&msg, 0, sizeof(msg));
+    if (playos_ipc_message_from_type(PLAYOS_IPC_PROTOCOL_VERSION,
+                                     PLAYOS_IPC_TYPE_SYNC_CLOCK,
+                                     fields, &msg) != 0)
+        return -1;
+
+    int ret = send_and_recv(&msg, json_buf, bufsz);
+    playos_ipc_message_free(&msg);
+    return ret;
+}
+
+int
+playos_trusted_set_clock(int fd, long long epoch, char *json_buf, size_t bufsz)
+{
+    (void)fd;
+
+    char fields[64];
+    struct playos_ipc_message msg;
+
+    snprintf(fields, sizeof(fields), "\"epoch\":%lld", epoch);
+    memset(&msg, 0, sizeof(msg));
+    if (playos_ipc_message_from_type(PLAYOS_IPC_PROTOCOL_VERSION,
+                                     PLAYOS_IPC_TYPE_SET_CLOCK,
+                                     fields, &msg) != 0)
+        return -1;
+
+    int ret = send_and_recv(&msg, json_buf, bufsz);
+    playos_ipc_message_free(&msg);
+    return ret;
+}
+
+int
 playos_trusted_shutdown(int fd)
 {
     (void)fd;
