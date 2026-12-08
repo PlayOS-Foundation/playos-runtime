@@ -1,6 +1,6 @@
 # AGENTS.md — playos-runtime
 
-> **Implementation status:** 🟡 Protocol-only — `protocols/playos-v1.xml` defines 3 Wayland interfaces. The runtime IPC C sources previously planned here now live in `playos-refdistro/src/playos-init/ipc/`. This repository is the canonical source for the protocol XML; it contains no C implementation code.
+> **Implementation status:** 🟢 Protocol XML plus the trusted control-socket client. `protocols/playos-v1.xml` defines the private Wayland interfaces; `src/trusted_control.c` builds `libplayos-trusted`. The IPC framing sources it links against live in `playos-init/ipc/` (canonical, also mirrored under `playos-refdistro/src/playos-init/ipc/`).
 
 This repository defines the **internal runtime protocols** — the Wayland protocol XML and IPC message types that connect `playos-init`, `playos-compositor`, `playos-shell`, and `playos-overlay`. Games do not use this directly; they go through `libplayos` (see `playos-platform-api`).
 
@@ -15,15 +15,21 @@ Before touching any file here, read:
 
 ```
 protocols/
-└── playos-v1.xml       ← Private Wayland protocol XML (3 interfaces)
+└── playos-v1.xml       ← Private Wayland protocol XML
 
 include/playos-runtime/
-└── (empty — IPC headers live in playos-refdistro/src/playos-init/ipc/)
+└── trusted_control.h   ← libplayos-trusted public API (control-socket client)
 
-CMakeLists.txt           ← wayland-scanner glue generation only
+src/
+└── trusted_control.c   ← synchronous and fire-and-forget control messages
+
+tests/
+└── test_trusted_control.c
+
+CMakeLists.txt           ← trusted client + wayland-scanner glue generation
 ```
 
-> **Note:** IPC C sources (`ipc_client.c`, `ipc_server.c`, `lifecycle_fd.c`) and headers moved to `playos-refdistro/src/playos-init/ipc/`. This repo is the canonical home for the protocol XML only.
+> **Note:** IPC framing comes from `playos-init/ipc/` (canonical; the copy under `playos-refdistro/src/playos-init/ipc/` must stay byte-identical). This repo owns the protocol XML and the trusted client, not the server side.
 
 ## IPC Protocol Rules — Critical
 

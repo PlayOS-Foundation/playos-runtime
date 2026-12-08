@@ -674,6 +674,53 @@ playos_trusted_factory_reset(int fd, int erase_games, int erase_saves,
 }
 
 int
+playos_trusted_check_update(int fd, const char *url)
+{
+    (void)fd;
+
+    char fields[600];
+    struct playos_ipc_message msg;
+
+    if (!url || !url[0])
+        return -1;
+    snprintf(fields, sizeof(fields), "\"url\":\"%s\"", url);
+    memset(&msg, 0, sizeof(msg));
+    if (playos_ipc_message_from_type(PLAYOS_IPC_PROTOCOL_VERSION,
+                                     PLAYOS_IPC_TYPE_CHECK_FOR_UPDATE,
+                                     fields, &msg) != 0)
+        return -1;
+
+    /* Results arrive asynchronously on the shell listener. */
+    int ret = send_only(&msg);
+    playos_ipc_message_free(&msg);
+    return ret;
+}
+
+int
+playos_trusted_start_download(int fd, const char *version)
+{
+    (void)fd;
+
+    char fields[96];
+    struct playos_ipc_message msg;
+
+    if (version && version[0])
+        snprintf(fields, sizeof(fields), "\"version\":\"%s\"", version);
+    else
+        fields[0] = '\0';
+
+    memset(&msg, 0, sizeof(msg));
+    if (playos_ipc_message_from_type(PLAYOS_IPC_PROTOCOL_VERSION,
+                                     PLAYOS_IPC_TYPE_START_DOWNLOAD,
+                                     fields[0] ? fields : NULL, &msg) != 0)
+        return -1;
+
+    int ret = send_only(&msg);
+    playos_ipc_message_free(&msg);
+    return ret;
+}
+
+int
 playos_trusted_apply_update(const char *path)
 {
     if (path == NULL)

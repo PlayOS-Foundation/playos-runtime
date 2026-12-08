@@ -324,6 +324,31 @@ int playos_trusted_factory_reset(int fd, int erase_games, int erase_saves,
  */
 int playos_trusted_apply_update(const char *path);
 
+/*
+ * Ask init to check a release manifest (Sprint 23.3).
+ *
+ * Sends: {"v":1,"type":"CheckForUpdate","url":"<manifest URL>"}
+ * Fire-and-forget: init answers later with UpdateCheckResult on the registered
+ * shell listener (playos_trusted_poll_event), not on this connection.
+ *
+ * @param url   HTTPS URL of the signed playos-update.json manifest.
+ * @return      0 if the request was sent, -1 on error.
+ */
+int playos_trusted_check_update(int fd, const char *url);
+
+/*
+ * Ask init to download the bundle described by the last verified manifest.
+ *
+ * Sends: {"v":1,"type":"StartDownload","version":"<version>"}
+ * init stages exactly one bundle and reports UpdateProgress, then
+ * DownloadComplete or UpdateError on the shell listener. `version` may be NULL
+ * to use the manifest cached by the preceding check.
+ *
+ * @param version  Version string from UpdateCheckResult, or NULL.
+ * @return         0 if the request was sent, -1 on error.
+ */
+int playos_trusted_start_download(int fd, const char *version);
+
 #ifdef __cplusplus
 }
 #endif
