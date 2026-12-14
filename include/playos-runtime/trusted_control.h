@@ -45,6 +45,8 @@ void playos_trusted_disconnect(int fd);
 #define PLAYOS_TRUSTED_EVENT_PERF_PROFILE_CHANGED      "PerfProfileChanged"
 #define PLAYOS_TRUSTED_EVENT_UPDATE_PROGRESS           "UpdateProgress"
 #define PLAYOS_TRUSTED_EVENT_UPDATE_COMPLETE           "UpdateComplete"
+#define PLAYOS_TRUSTED_EVENT_UPDATE_CHECK_RESULT       "UpdateCheckResult"
+#define PLAYOS_TRUSTED_EVENT_DOWNLOAD_COMPLETE         "DownloadComplete"
 /* S14.5-T4: install events relayed by init from the screen-less worker. */
 #define PLAYOS_TRUSTED_EVENT_INSTALL_PROGRESS          "InstallProgress"
 #define PLAYOS_TRUSTED_EVENT_INSTALL_COMPLETE          "InstallComplete"
@@ -324,14 +326,32 @@ int playos_trusted_factory_reset(int fd, int erase_games, int erase_saves,
  */
 int playos_trusted_apply_update(const char *path);
 
+/**
+ * As playos_trusted_apply_update(), but reports why init refused (Sprint 23).
+ *
+ * On failure the reason (for example "game_running", "invalid_bundle",
+ * "insufficient_space", "internal") is copied to `reason` when it fits. The
+ * string is always NUL-terminated when `reasonlen` is nonzero; an empty string
+ * means no reason was sent.
+ *
+ * @param path       Filesystem path to the .playosb update bundle.
+ * @param reason     Optional buffer for the rejection reason.
+ * @param reasonlen  Size of `reason`.
+ * @return           0 if accepted, -1 otherwise.
+ */
+int playos_trusted_apply_update_ex(const char *path, char *reason,
+                                   size_t reasonlen);
+
 /*
  * Ask init to check a release manifest (Sprint 23.3).
  *
- * Sends: {"v":1,"type":"CheckForUpdate","url":"<manifest URL>"}
+ * Sends: {"v":1,"type":"CheckForUpdate","url":"<manifest URL>"} or, when
+ * `url` is NULL/empty, a body with no URL: init then resolves the first line
+ * of /data/config/update-url, else the channel's default release manifest.
  * Fire-and-forget: init answers later with UpdateCheckResult on the registered
  * shell listener (playos_trusted_poll_event), not on this connection.
  *
- * @param url   HTTPS URL of the signed playos-update.json manifest.
+ * @param url   Signed playos-update.json URL, or NULL/"" for the default.
  * @return      0 if the request was sent, -1 on error.
  */
 int playos_trusted_check_update(int fd, const char *url);

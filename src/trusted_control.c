@@ -681,13 +681,19 @@ playos_trusted_check_update(int fd, const char *url)
     char fields[600];
     struct playos_ipc_message msg;
 
-    if (!url || !url[0])
-        return -1;
-    snprintf(fields, sizeof(fields), "\"url\":\"%s\"", url);
+    /* An empty URL asks init for its configured/default manifest. */
+    fields[0] = '\0';
+    if (url && url[0]) {
+        int n = snprintf(fields, sizeof(fields), "\"url\":\"%s\"", url);
+
+        if (n < 0 || (size_t)n >= sizeof(fields))
+            return -1;
+    }
+
     memset(&msg, 0, sizeof(msg));
     if (playos_ipc_message_from_type(PLAYOS_IPC_PROTOCOL_VERSION,
                                      PLAYOS_IPC_TYPE_CHECK_FOR_UPDATE,
-                                     fields, &msg) != 0)
+                                     fields[0] ? fields : NULL, &msg) != 0)
         return -1;
 
     /* Results arrive asynchronously on the shell listener. */
@@ -720,9 +726,38 @@ playos_trusted_start_download(int fd, const char *version)
     return ret;
 }
 
-int
-playos_trusted_apply_update(const char *path)
+/* Copy the "reason" field of an error body; empty when absent. */
+static void
+copy_reason(const char *json, char *out, size_t outlen)
 {
+    const char *p;
+    const char *end;
+    size_t len;
+
+    if (out == NULL || outlen == 0)
+        return;
+    out[0] = '\0';
+    if (json == NULL)
+        return;
+    p = strstr(json, "\"reason\":\"");
+    if (p == NULL)
+        return;
+    p += strlen("\"reason\":\"");
+    end = strchr(p, '"');
+    if (end == NULL)
+        return;
+    len = (size_t)(end - p);
+    if (len >= outlen)
+        len = outlen - 1;
+    memcpy(out, p, len);
+    out[len] = '\0';
+}
+
+int
+playos_trusted_apply_update_ex(const char *path, char *reason, size_t reasonlen)
+{
+    if (reason != NULL && reasonlen > 0)
+        reason[0] = '\0';
     if (path == NULL)
         return -1;
 
@@ -738,22 +773,32 @@ playos_trusted_apply_update(const char *path)
                                      extra, &msg) != 0)
         return -1;
 
+    /* send_and_recv copies the body into buf before rejecting an error type,
+     * so the "reason" survives for the caller. */
     char buf[512] = {0};
     int ret = send_and_recv(&msg, buf, sizeof(buf));
     playos_ipc_message_free(&msg);
 
-    if (ret != 0)
+    if (ret != 0) {
+        copy_reason(buf, reason, reasonlen);
         return -1;
+    }
 
-    /* send_and_recv rejects generic Error and ApplyUpdateError; a valid
-     * acceptance must be ApplyUpdateAck with accepted:true. */
+    /* A valid acceptance must be ApplyUpdateAck with accepted:true. */
     if (strstr(buf, "\"type\":\"ApplyUpdateAck\"") == NULL ||
         strstr(buf, "\"accepted\":true") == NULL) {
         fprintf(stderr, "[E] trusted_control: ApplyUpdate not accepted: %s\n", buf);
+        copy_reason(buf, reason, reasonlen);
         return -1;
     }
 
     return 0;
+}
+
+int
+playos_trusted_apply_update(const char *path)
+{
+    return playos_trusted_apply_update_ex(path, NULL, 0);
 }
 
 /* S14.5-T2: ask init to validate the target and release its mounts before the
