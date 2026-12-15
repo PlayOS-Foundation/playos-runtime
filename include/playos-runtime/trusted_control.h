@@ -369,6 +369,30 @@ int playos_trusted_check_update(int fd, const char *url);
  */
 int playos_trusted_start_download(int fd, const char *version);
 
+/* ── Local user profiles (Sprint 21) ────────────────────────────────────
+ * All five calls are synchronous on the same control connection and copy the
+ * reply JSON into `json_buf` (NUL-terminated) when provided. They return 0 on
+ * success (ProfilesReport/ProfileCreated/ProfileUpdated/ProfileDeleted/
+ * ActiveProfileChanged) and -1 on any ProfileError or transport failure; the
+ * error body with its "reason" is still copied into json_buf when it fits.
+ *
+ * {"v":1,"type":"ListProfiles"} → ProfilesReport
+ * {"v":1,"type":"CreateProfile","name":…,"color":…} → ProfileCreated
+ * {"v":1,"type":"UpdateProfile","id":…,"name":…,"color":…} → ProfileUpdated
+ * {"v":1,"type":"DeleteProfile","id":…,"delete_data":bool} → ProfileDeleted
+ * {"v":1,"type":"SetActiveProfile","id":…} → ActiveProfileChanged
+ */
+int playos_trusted_list_profiles(int fd, char *json_buf, size_t bufsz);
+int playos_trusted_create_profile(int fd, const char *name, const char *color,
+                                  char *json_buf, size_t bufsz);
+int playos_trusted_update_profile(int fd, const char *id, const char *name,
+                                  const char *color, char *json_buf,
+                                  size_t bufsz);
+int playos_trusted_delete_profile(int fd, const char *id, int delete_data,
+                                  char *json_buf, size_t bufsz);
+int playos_trusted_set_active_profile(int fd, const char *id, char *json_buf,
+                                      size_t bufsz);
+
 #ifdef __cplusplus
 }
 #endif

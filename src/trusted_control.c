@@ -24,7 +24,9 @@
 
 /** Default control socket path. */
 #define PLAYOS_NET_FIELDS_MAX 320
+#ifndef CONTROL_SOCK_PATH
 #define CONTROL_SOCK_PATH "/run/playos/control.sock"
+#endif
 
 /** Max frame buffer: header + 64 KiB body. */
 #define FRAME_BUF_SIZE (sizeof(struct playos_ipc_frame) + PLAYOS_IPC_MAX_BODY)
@@ -919,4 +921,159 @@ playos_trusted_shell_poll_json(int fd, char *type_buf, size_t type_bufsz,
     if (json_buf && json_bufsz > 0 && msg.json_raw)
         snprintf(json_buf, json_bufsz, "%s", msg.json_raw);
     return 1;
+}
+
+/* ── Local user profiles (Sprint 21) ─────────────────────────────────── */
+
+static int
+json_escape_str(const char *in, char *out, size_t outsz)
+{
+    size_t o = 0;
+
+    if (!in || !out || outsz == 0)
+        return -1;
+    for (const unsigned char *p = (const unsigned char *)in; *p; p++) {
+        const char *esc = NULL;
+        char tmp[8];
+        if (*p == '"')
+            esc = "\\\"";
+        else if (*p == '\\')
+            esc = "\\\\";
+        else if (*p == '\n')
+            esc = "\\n";
+        else if (*p == '\r')
+            esc = "\\r";
+        else if (*p == '\t')
+            esc = "\\t";
+        else if (*p < 0x20) {
+            snprintf(tmp, sizeof(tmp), "\\u%04x", *p);
+            esc = tmp;
+        }
+        if (esc) {
+            size_t n = strlen(esc);
+            if (o + n >= outsz)
+                return -1;
+            memcpy(out + o, esc, n);
+            o += n;
+        } else {
+            if (o + 1 >= outsz)
+                return -1;
+            out[o++] = (char)*p;
+        }
+    }
+    out[o] = '\0';
+    return (int)o;
+}
+
+static int
+profile_request(const char *type, const char *fields, char *json_buf,
+                size_t bufsz)
+{
+    struct playos_ipc_message msg;
+    char tmp[4096];
+    char *out;
+    int ret;
+
+    if (json_buf && bufsz > 0)
+        json_buf[0] = '\0';
+    out = (json_buf && bufsz > 0) ? json_buf : tmp;
+    memset(&msg, 0, sizeof(msg));
+    if (playos_ipc_message_from_type(PLAYOS_IPC_PROTOCOL_VERSION, type,
+                                     (fields && fields[0]) ? fields : NULL,
+                                     &msg) != 0)
+        return -1;
+    ret = send_and_recv(&msg, out, (json_buf && bufsz > 0) ? bufsz
+                                                            : sizeof(tmp));
+    playos_ipc_message_free(&msg);
+    if (ret != 0)
+        return -1;
+    if (strstr(out, "\"type\":\"ProfileError\"") != NULL ||
+        strstr(out, "\"type\":\"Error\"") != NULL)
+        return -1;
+    return 0;
+}
+
+int
+playos_trusted_list_profiles(int fd, char *json_buf, size_t bufsz)
+{
+    (void)fd;
+    return profile_request(PLAYOS_IPC_TYPE_LIST_PROFILES, NULL, json_buf,
+                           bufsz);
+}
+
+int
+playos_trusted_create_profile(int fd, const char *name, const char *color,
+                              char *json_buf, size_t bufsz)
+{
+    char ename[256], ecolor[64], fields[512];
+    int n;
+
+    (void)fd;
+    if (!name || !color || json_escape_str(name, ename, sizeof(ename)) < 0 ||
+        json_escape_str(color, ecolor, sizeof(ecolor)) < 0)
+        return -1;
+    n = snprintf(fields, sizeof(fields),
+                 "\"name\":\"%s\",\"color\":\"%s\"", ename, ecolor);
+    if (n < 0 || (size_t)n >= sizeof(fields))
+        return -1;
+    return profile_request(PLAYOS_IPC_TYPE_CREATE_PROFILE, fields, json_buf,
+                           bufsz);
+}
+
+int
+playos_trusted_update_profile(int fd, const char *id, const char *name,
+                              const char *color, char *json_buf, size_t bufsz)
+{
+    char eid[128], ename[256], ecolor[64], fields[640];
+    int n;
+
+    (void)fd;
+    if (!id || !name || !color ||
+        json_escape_str(id, eid, sizeof(eid)) < 0 ||
+        json_escape_str(name, ename, sizeof(ename)) < 0 ||
+        json_escape_str(color, ecolor, sizeof(ecolor)) < 0)
+        return -1;
+    n = snprintf(fields, sizeof(fields),
+                 "\"id\":\"%s\",\"name\":\"%s\",\"color\":\"%s\"",
+                 eid, ename, ecolor);
+    if (n < 0 || (size_t)n >= sizeof(fields))
+        return -1;
+    return profile_request(PLAYOS_IPC_TYPE_UPDATE_PROFILE, fields, json_buf,
+                           bufsz);
+}
+
+int
+playos_trusted_delete_profile(int fd, const char *id, int delete_data,
+                              char *json_buf, size_t bufsz)
+{
+    char eid[128], fields[256];
+    int n;
+
+    (void)fd;
+    if (!id || json_escape_str(id, eid, sizeof(eid)) < 0)
+        return -1;
+    n = snprintf(fields, sizeof(fields),
+                 "\"id\":\"%s\",\"delete_data\":%s", eid,
+                 delete_data ? "true" : "false");
+    if (n < 0 || (size_t)n >= sizeof(fields))
+        return -1;
+    return profile_request(PLAYOS_IPC_TYPE_DELETE_PROFILE, fields, json_buf,
+                           bufsz);
+}
+
+int
+playos_trusted_set_active_profile(int fd, const char *id, char *json_buf,
+                                  size_t bufsz)
+{
+    char eid[128], fields[256];
+    int n;
+
+    (void)fd;
+    if (!id || json_escape_str(id, eid, sizeof(eid)) < 0)
+        return -1;
+    n = snprintf(fields, sizeof(fields), "\"id\":\"%s\"", eid);
+    if (n < 0 || (size_t)n >= sizeof(fields))
+        return -1;
+    return profile_request(PLAYOS_IPC_TYPE_SET_ACTIVE_PROFILE, fields,
+                           json_buf, bufsz);
 }

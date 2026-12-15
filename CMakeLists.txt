@@ -69,4 +69,25 @@ if(BUILD_TESTS)
         target_compile_options(test-trusted-control PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME trusted-control COMMAND test-trusted-control)
+
+    # Sprint 21: profile control-socket wrappers against a fake server.
+    add_executable(test-profile-client
+        tests/test_profile_client.c
+        src/trusted_control.c
+        ${PLAYOS_IPC_DIR}/ipc_framing.c
+        ${PLAYOS_IPC_DIR}/ipc_client.c
+    )
+    target_include_directories(test-profile-client PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${PLAYOS_IPC_DIR}
+    )
+    target_compile_definitions(test-profile-client PRIVATE
+        _POSIX_C_SOURCE=200809L
+        _DEFAULT_SOURCE
+        CONTROL_SOCK_PATH=\"/tmp/playos-profile-test.sock\"
+    )
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(test-profile-client PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    endif()
+    add_test(NAME profile-client COMMAND test-profile-client)
 endif()
