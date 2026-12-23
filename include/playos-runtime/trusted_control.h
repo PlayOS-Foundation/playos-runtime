@@ -369,6 +369,17 @@ int playos_trusted_check_update(int fd, const char *url);
  */
 int playos_trusted_start_download(int fd, const char *version);
 
+/*
+ * Pause or stop the active update download.
+ *
+ * PauseDownload keeps the partial file so a later
+ * playos_trusted_start_download() with the cached version resumes it.
+ * StopDownload discards the partial file and leaves no resumable transfer.
+ * Both are fire-and-forget.
+ */
+int playos_trusted_pause_download(int fd);
+int playos_trusted_stop_download(int fd);
+
 /* ── Local user profiles (Sprint 21) ────────────────────────────────────
  * All five calls are synchronous on the same control connection and copy the
  * reply JSON into `json_buf` (NUL-terminated) when provided. They return 0 on

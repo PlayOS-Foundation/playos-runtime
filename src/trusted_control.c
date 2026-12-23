@@ -728,6 +728,35 @@ playos_trusted_start_download(int fd, const char *version)
     return ret;
 }
 
+static int
+send_update_control(const char *type)
+{
+    struct playos_ipc_message msg;
+
+    memset(&msg, 0, sizeof(msg));
+    if (playos_ipc_message_from_type(PLAYOS_IPC_PROTOCOL_VERSION, type,
+                                     NULL, &msg) != 0)
+        return -1;
+
+    int ret = send_only(&msg);
+    playos_ipc_message_free(&msg);
+    return ret;
+}
+
+int
+playos_trusted_pause_download(int fd)
+{
+    (void)fd;
+    return send_update_control(PLAYOS_IPC_TYPE_PAUSE_DOWNLOAD);
+}
+
+int
+playos_trusted_stop_download(int fd)
+{
+    (void)fd;
+    return send_update_control(PLAYOS_IPC_TYPE_STOP_DOWNLOAD);
+}
+
 /* Copy the "reason" field of an error body; empty when absent. */
 static void
 copy_reason(const char *json, char *out, size_t outlen)
