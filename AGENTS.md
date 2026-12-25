@@ -1,6 +1,6 @@
 # AGENTS.md — playos-runtime
 
-> **Implementation status:** 🟢 Protocol XML plus the trusted control-socket client. `protocols/playos-v1.xml` defines the private Wayland interfaces; `src/trusted_control.c` builds `libplayos-trusted`. The IPC framing sources it links against live in `playos-init/ipc/` (canonical, also mirrored under `playos-refdistro/src/playos-init/ipc/`).
+> **Implementation status:** 🟢 Protocol XML, the trusted control-socket client (`libplayos-trusted`) and the shared durable store (`libplayos-store`, Sprint 102 / ADR-0023). `protocols/playos-v1.xml` defines the private Wayland interfaces; `src/trusted_control.c` builds `libplayos-trusted`; `src/store.c` + `include/playos-runtime/store.h` build `libplayos-store`. The IPC framing sources it links against live in `playos-init/ipc/` (canonical, also mirrored under `playos-refdistro/src/playos-init/ipc/`).
 
 This repository defines the **internal runtime protocols** — the Wayland protocol XML and IPC message types that connect `playos-init`, `playos-compositor`, `playos-shell`, and `playos-overlay`. Games do not use this directly; they go through `libplayos` (see `playos-platform-api`).
 
@@ -18,7 +18,8 @@ protocols/
 └── playos-v1.xml       ← Private Wayland protocol XML
 
 include/playos-runtime/
-└── trusted_control.h   ← libplayos-trusted public API (control-socket client)
+├── trusted_control.h   ← libplayos-trusted public API (control-socket client)
+└── store.h             ← libplayos-store API (versioned atomic durable store)
 
 src/
 └── trusted_control.c   ← synchronous and fire-and-forget control messages

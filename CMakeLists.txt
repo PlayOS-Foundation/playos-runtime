@@ -33,6 +33,21 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(playos-trusted PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
 
+# ── Shared durable store (Sprint 102) ───────────────────────
+add_library(playos-store STATIC
+    src/store.c
+)
+target_include_directories(playos-store PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_compile_definitions(playos-store PRIVATE
+    _POSIX_C_SOURCE=200809L
+    _DEFAULT_SOURCE
+)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(playos-store PRIVATE -Wall -Wextra)
+endif()
+
 # ── Installation ─────────────────────────────────────────────
 install(
     DIRECTORY protocols/
@@ -46,7 +61,7 @@ install(
     FILES_MATCHING PATTERN "*.h"
 )
 
-install(TARGETS playos-trusted
+install(TARGETS playos-trusted playos-store
     ARCHIVE DESTINATION lib
 )
 
@@ -90,4 +105,20 @@ if(BUILD_TESTS)
         target_compile_options(test-profile-client PRIVATE -Wall -Wextra -Wno-unused-parameter)
     endif()
     add_test(NAME profile-client COMMAND test-profile-client)
+
+    add_executable(test-store
+        tests/test_store.c
+        src/store.c
+    )
+    target_include_directories(test-store PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_definitions(test-store PRIVATE
+        _POSIX_C_SOURCE=200809L
+        _DEFAULT_SOURCE
+        _GNU_SOURCE
+    )
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(test-store PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME store COMMAND test-store)
 endif()
