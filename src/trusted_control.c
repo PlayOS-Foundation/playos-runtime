@@ -561,6 +561,90 @@ playos_trusted_set_perf_profile(int fd, int profile)
     return ret;
 }
 
+static void
+extract_reason(const char *buf, char *reason, size_t reason_sz)
+{
+    const char *p, *start, *end;
+    size_t len;
+
+    if (!buf || !reason || reason_sz == 0)
+        return;
+    reason[0] = '\0';
+    p = strstr(buf, "\"reason\"");
+    if (!p)
+        return;
+    p = strchr(p + 8, ':');
+    if (!p)
+        return;
+    start = strchr(p, '"');
+    if (!start)
+        return;
+    start++;
+    end = strchr(start, '"');
+    if (!end)
+        return;
+    len = (size_t)(end - start);
+    if (len >= reason_sz)
+        len = reason_sz - 1;
+    memcpy(reason, start, len);
+    reason[len] = '\0';
+}
+
+int
+playos_trusted_set_hardware_policy(int fd, const char *field,
+                                   const char *value, char *reason,
+                                   size_t reason_sz)
+{
+    char extra[192];
+    int n;
+
+    (void)fd;
+    if (reason && reason_sz)
+        reason[0] = '\0';
+    if (!field || !value || !value[0])
+        return -1;
+
+    if (strcmp(field, "battery_limit") == 0 ||
+        strcmp(field, "panel_overdrive") == 0) {
+        char *end = NULL;
+        long v;
+
+        errno = 0;
+        v = strtol(value, &end, 10);
+        if (errno != 0 || end == value || *end != '\0')
+            return -1;
+        n = snprintf(extra, sizeof(extra), "\"%s\":%ld", field, v);
+    } else if (strcmp(field, "tdp_preset") == 0) {
+        if (strchr(value, '"') || strchr(value, '\\'))
+            return -1;
+        n = snprintf(extra, sizeof(extra), "\"%s\":\"%s\"", field,
+                     value);
+    } else {
+        return -1;
+    }
+    if (n <= 0 || (size_t)n >= sizeof(extra))
+        return -1;
+
+    struct playos_ipc_message msg;
+    memset(&msg, 0, sizeof(msg));
+    if (playos_ipc_message_from_type(PLAYOS_IPC_PROTOCOL_VERSION,
+                                     PLAYOS_IPC_TYPE_SET_HARDWARE_POLICY,
+                                     extra, &msg) != 0)
+        return -1;
+
+    char buf[512] = {0};
+    int ret = send_and_recv(&msg, buf, sizeof(buf));
+    playos_ipc_message_free(&msg);
+    if (ret != 0)
+        return -1;
+    if (strstr(buf, "\"accepted\":true") != NULL)
+        return 0;
+    extract_reason(buf, reason, reason_sz);
+    if (reason && reason_sz && !reason[0])
+        snprintf(reason, reason_sz, "rejected");
+    return -1;
+}
+
 int
 playos_trusted_suspend(int fd)
 {

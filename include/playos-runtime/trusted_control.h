@@ -242,6 +242,25 @@ int playos_trusted_install_error(int fd, int step, const char *reason);
 int playos_trusted_set_perf_profile(int fd, int profile);
 
 /**
+ * Request a hardware-policy change via IPC (Sprint 98).
+ *
+ * Sends exactly one field: {"v":1,"type":"SetHardwarePolicy","<field>":<value>}
+ * with field "battery_limit" (number 60/80/100), "tdp_preset" (string
+ * auto|low|balanced|performance) or "panel_overdrive" (number 0/1).
+ *
+ * @param fd         Connected socket fd (reserved; the client connects itself).
+ * @param field      One of the three field names above.
+ * @param value      String form of the value ("80", "low", "1", ...).
+ * @param reason     Optional buffer for the rejection reason
+ *                   (unsupported|invalid|write_failed|thermal_denied).
+ * @param reason_sz  Size of reason.
+ * @return           0 when init replied accepted:true, -1 otherwise.
+ */
+int playos_trusted_set_hardware_policy(int fd, const char *field,
+                                       const char *value, char *reason,
+                                       size_t reason_sz);
+
+/**
  * Request system suspend (S3) via IPC (Sprint 9).
  *
  * Sends: {"v":1,"type":"Suspend"}
