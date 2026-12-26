@@ -736,6 +736,137 @@ playos_trusted_restart_network(int fd, char *reason, size_t reason_sz)
                        reason_sz);
 }
 
+/* ── Bluetooth (Sprint 99, ADR-0025) ─────────────────────────────── */
+
+static int
+bt_command(const char *type, const char *extra, char *reason,
+           size_t reason_sz)
+{
+    struct playos_ipc_message msg;
+    char buf[512] = {0};
+    int ret;
+
+    if (reason && reason_sz)
+        reason[0] = '\0';
+    memset(&msg, 0, sizeof(msg));
+    if (playos_ipc_message_from_type(PLAYOS_IPC_PROTOCOL_VERSION, type,
+                                     extra, &msg) != 0)
+        return -1;
+    ret = send_and_recv(&msg, buf, sizeof(buf));
+    playos_ipc_message_free(&msg);
+    if (ret != 0)
+        return -1;
+    if (strstr(buf, "\"accepted\":true") != NULL)
+        return 0;
+    extract_reason(buf, reason, reason_sz);
+    if (reason && reason_sz && !reason[0])
+        snprintf(reason, reason_sz, "%s", "failed");
+    return -1;
+}
+
+static int
+bt_address_command(const char *type, const char *address, char *reason,
+                   size_t reason_sz)
+{
+    char extra[96];
+
+    if (!address || !address[0] || strlen(address) >= 32 ||
+        strchr(address, '"') || strchr(address, '\\'))
+        return -1;
+    snprintf(extra, sizeof(extra), "\"address\":\"%s\"", address);
+    return bt_command(type, extra, reason, reason_sz);
+}
+
+int
+playos_trusted_bt_status(int fd, char *json_buf, size_t bufsz)
+{
+    struct playos_ipc_message msg;
+    int ret;
+
+    (void)fd;
+    if (json_buf && bufsz)
+        json_buf[0] = '\0';
+    memset(&msg, 0, sizeof(msg));
+    if (playos_ipc_message_from_type(PLAYOS_IPC_PROTOCOL_VERSION,
+                                     PLAYOS_IPC_TYPE_BT_STATUS, NULL,
+                                     &msg) != 0)
+        return -1;
+    ret = send_and_recv(&msg, json_buf, bufsz);
+    playos_ipc_message_free(&msg);
+    return ret == 0 ? 0 : -1;
+}
+
+int
+playos_trusted_bt_set_powered(int fd, int enabled, char *reason,
+                              size_t reason_sz)
+{
+    (void)fd;
+    return bt_command(PLAYOS_IPC_TYPE_BT_SET_POWERED,
+                      enabled ? "\"enabled\":true" : "\"enabled\":false",
+                      reason, reason_sz);
+}
+
+int
+playos_trusted_bt_start_discovery(int fd, int seconds, char *reason,
+                                  size_t reason_sz)
+{
+    char extra[48];
+
+    (void)fd;
+    if (seconds < 10 || seconds > 30) {
+        if (reason && reason_sz)
+            snprintf(reason, reason_sz, "%s", "invalid");
+        return -1;
+    }
+    snprintf(extra, sizeof(extra), "\"seconds\":%d", seconds);
+    return bt_command(PLAYOS_IPC_TYPE_BT_START_DISCOVERY, extra, reason,
+                      reason_sz);
+}
+
+int
+playos_trusted_bt_stop_discovery(int fd, char *reason, size_t reason_sz)
+{
+    (void)fd;
+    return bt_command(PLAYOS_IPC_TYPE_BT_STOP_DISCOVERY, NULL, reason,
+                      reason_sz);
+}
+
+int
+playos_trusted_bt_pair(int fd, const char *address, char *reason,
+                       size_t reason_sz)
+{
+    (void)fd;
+    return bt_address_command(PLAYOS_IPC_TYPE_BT_PAIR, address, reason,
+                              reason_sz);
+}
+
+int
+playos_trusted_bt_connect(int fd, const char *address, char *reason,
+                          size_t reason_sz)
+{
+    (void)fd;
+    return bt_address_command(PLAYOS_IPC_TYPE_BT_CONNECT, address, reason,
+                              reason_sz);
+}
+
+int
+playos_trusted_bt_disconnect(int fd, const char *address, char *reason,
+                             size_t reason_sz)
+{
+    (void)fd;
+    return bt_address_command(PLAYOS_IPC_TYPE_BT_DISCONNECT, address, reason,
+                              reason_sz);
+}
+
+int
+playos_trusted_bt_forget(int fd, const char *address, char *reason,
+                         size_t reason_sz)
+{
+    (void)fd;
+    return bt_address_command(PLAYOS_IPC_TYPE_BT_FORGET, address, reason,
+                              reason_sz);
+}
+
 int
 playos_trusted_suspend(int fd)
 {

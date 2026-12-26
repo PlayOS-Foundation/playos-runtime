@@ -148,6 +148,27 @@ if(BUILD_TESTS)
     endif()
     add_test(NAME dev-client COMMAND test-dev-client)
 
+    # Sprint 99: Bt* bridge client wrappers against a fake server.
+    add_executable(test-bt-client
+        tests/test_bt_client.c
+        src/trusted_control.c
+        ${PLAYOS_IPC_DIR}/ipc_framing.c
+        ${PLAYOS_IPC_DIR}/ipc_client.c
+    )
+    target_include_directories(test-bt-client PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${PLAYOS_IPC_DIR}
+    )
+    target_compile_definitions(test-bt-client PRIVATE
+        _POSIX_C_SOURCE=200809L
+        _DEFAULT_SOURCE
+        CONTROL_SOCK_PATH=\"/tmp/playos-bt-test.sock\"
+    )
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(test-bt-client PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    endif()
+    add_test(NAME bt-client COMMAND test-bt-client)
+
     add_executable(test-store
         tests/test_store.c
         src/store.c

@@ -278,6 +278,28 @@ int playos_trusted_dev_restart_devd(int fd, char *reason, size_t reason_sz);
  * Sends NetworkRestart → accepted/rejected; exposed on production too. */
 int playos_trusted_restart_network(int fd, char *reason, size_t reason_sz);
 
+/* ── Bluetooth (Sprint 99, ADR-0025) ─────────────────────────────────────
+ * Synchronous on the control connection; init relays to the playos-bt bridge.
+ * BtStatus copies the BtStatusReport JSON into json_buf (0 on success).
+ * Command wrappers return 0 when the bridge replies accepted:true, else -1
+ * with `reason` (unsupported, invalid, not_ready, rfkill_blocked, busy,
+ * not_found, auth_failed, passkey_unsupported, pair_failed, connect_failed,
+ * forget_failed, or no_bridge while the stack is not running). */
+int playos_trusted_bt_status(int fd, char *json_buf, size_t bufsz);
+int playos_trusted_bt_set_powered(int fd, int enabled, char *reason,
+                                  size_t reason_sz);
+int playos_trusted_bt_start_discovery(int fd, int seconds, char *reason,
+                                      size_t reason_sz);
+int playos_trusted_bt_stop_discovery(int fd, char *reason, size_t reason_sz);
+int playos_trusted_bt_pair(int fd, const char *address, char *reason,
+                           size_t reason_sz);
+int playos_trusted_bt_connect(int fd, const char *address, char *reason,
+                              size_t reason_sz);
+int playos_trusted_bt_disconnect(int fd, const char *address, char *reason,
+                                 size_t reason_sz);
+int playos_trusted_bt_forget(int fd, const char *address, char *reason,
+                             size_t reason_sz);
+
 /**
  * Request system suspend (S3) via IPC (Sprint 9).
  *
