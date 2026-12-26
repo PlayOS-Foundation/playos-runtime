@@ -260,6 +260,21 @@ int playos_trusted_set_hardware_policy(int fd, const char *field,
                                        const char *value, char *reason,
                                        size_t reason_sz);
 
+/* ── Developer companion (Sprint 114, dev images only) ───────────────────
+ * Synchronous on the control connection. `DevStatus` copies DevStatusReport
+ * JSON into json_buf and returns 0; set/restart calls return 0 when init
+ * replies accepted:true, else -1 with `reason` (unsupported, invalid,
+ * ssh_disabled, devd_disabled, failed). Production init answers unsupported.
+ */
+int playos_trusted_dev_status(int fd, char *json_buf, size_t bufsz);
+int playos_trusted_dev_set_ssh(int fd, int enabled, char *reason,
+                               size_t reason_sz);
+int playos_trusted_dev_restart_ssh(int fd, char *reason, size_t reason_sz);
+int playos_trusted_dev_set_devd(int fd, int enabled, char *reason,
+                                size_t reason_sz);
+int playos_trusted_dev_restart_devd(int fd, char *reason, size_t reason_sz);
+int playos_trusted_dev_restart_network(int fd, char *reason, size_t reason_sz);
+
 /**
  * Request system suspend (S3) via IPC (Sprint 9).
  *

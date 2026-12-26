@@ -645,6 +645,97 @@ playos_trusted_set_hardware_policy(int fd, const char *field,
     return -1;
 }
 
+/* ── Developer companion (Sprint 114) ─────────────────────────────── */
+
+static int
+dev_command(const char *type, const char *extra, char *reason,
+            size_t reason_sz)
+{
+    struct playos_ipc_message msg;
+    char buf[512] = {0};
+    int ret;
+
+    if (reason && reason_sz)
+        reason[0] = '\0';
+    memset(&msg, 0, sizeof(msg));
+    if (playos_ipc_message_from_type(PLAYOS_IPC_PROTOCOL_VERSION, type,
+                                     extra, &msg) != 0)
+        return -1;
+    ret = send_and_recv(&msg, buf, sizeof(buf));
+    playos_ipc_message_free(&msg);
+    if (ret != 0)
+        return -1;
+    if (strstr(buf, "\"accepted\":true") != NULL)
+        return 0;
+    extract_reason(buf, reason, reason_sz);
+    if (reason && reason_sz && !reason[0])
+        snprintf(reason, reason_sz, "failed");
+    return -1;
+}
+
+int
+playos_trusted_dev_status(int fd, char *json_buf, size_t bufsz)
+{
+    struct playos_ipc_message msg;
+    int ret;
+
+    (void)fd;
+    if (json_buf && bufsz)
+        json_buf[0] = '\0';
+    memset(&msg, 0, sizeof(msg));
+    if (playos_ipc_message_from_type(PLAYOS_IPC_PROTOCOL_VERSION,
+                                     PLAYOS_IPC_TYPE_DEV_STATUS, NULL,
+                                     &msg) != 0)
+        return -1;
+    ret = send_and_recv(&msg, json_buf, bufsz);
+    playos_ipc_message_free(&msg);
+    return ret == 0 ? 0 : -1;
+}
+
+int
+playos_trusted_dev_set_ssh(int fd, int enabled, char *reason,
+                           size_t reason_sz)
+{
+    (void)fd;
+    return dev_command(PLAYOS_IPC_TYPE_DEV_SET_SSH,
+                       enabled ? "\"enabled\":true" : "\"enabled\":false",
+                       reason, reason_sz);
+}
+
+int
+playos_trusted_dev_restart_ssh(int fd, char *reason, size_t reason_sz)
+{
+    (void)fd;
+    return dev_command(PLAYOS_IPC_TYPE_DEV_RESTART_SSH, NULL, reason,
+                       reason_sz);
+}
+
+int
+playos_trusted_dev_set_devd(int fd, int enabled, char *reason,
+                            size_t reason_sz)
+{
+    (void)fd;
+    return dev_command(PLAYOS_IPC_TYPE_DEV_SET_DEVD,
+                       enabled ? "\"enabled\":true" : "\"enabled\":false",
+                       reason, reason_sz);
+}
+
+int
+playos_trusted_dev_restart_devd(int fd, char *reason, size_t reason_sz)
+{
+    (void)fd;
+    return dev_command(PLAYOS_IPC_TYPE_DEV_RESTART_DEVD, NULL, reason,
+                       reason_sz);
+}
+
+int
+playos_trusted_dev_restart_network(int fd, char *reason, size_t reason_sz)
+{
+    (void)fd;
+    return dev_command(PLAYOS_IPC_TYPE_DEV_RESTART_NETWORK, NULL, reason,
+                       reason_sz);
+}
+
 int
 playos_trusted_suspend(int fd)
 {
