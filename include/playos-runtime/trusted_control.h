@@ -273,7 +273,10 @@ int playos_trusted_dev_restart_ssh(int fd, char *reason, size_t reason_sz);
 int playos_trusted_dev_set_devd(int fd, int enabled, char *reason,
                                 size_t reason_sz);
 int playos_trusted_dev_restart_devd(int fd, char *reason, size_t reason_sz);
-int playos_trusted_dev_restart_network(int fd, char *reason, size_t reason_sz);
+
+/* S114: full supervised Wi-Fi/network stack restart from the Network screen.
+ * Sends NetworkRestart → accepted/rejected; exposed on production too. */
+int playos_trusted_restart_network(int fd, char *reason, size_t reason_sz);
 
 /**
  * Request system suspend (S3) via IPC (Sprint 9).

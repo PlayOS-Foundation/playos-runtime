@@ -729,10 +729,10 @@ playos_trusted_dev_restart_devd(int fd, char *reason, size_t reason_sz)
 }
 
 int
-playos_trusted_dev_restart_network(int fd, char *reason, size_t reason_sz)
+playos_trusted_restart_network(int fd, char *reason, size_t reason_sz)
 {
     (void)fd;
-    return dev_command(PLAYOS_IPC_TYPE_DEV_RESTART_NETWORK, NULL, reason,
+    return dev_command(PLAYOS_IPC_TYPE_NETWORK_RESTART, NULL, reason,
                        reason_sz);
 }
 

@@ -32,7 +32,7 @@ run_server(int listen_fd)
 {
     static const char *expect_type[6] = {
         "DevStatus", "DevSetSsh", "DevRestartSsh",
-        "DevSetDevd", "DevRestartDevd", "DevRestartNetwork"
+        "DevSetDevd", "DevRestartDevd", "NetworkRestart"
     };
     static const char *expect_frag[6] = {
         NULL, "\"enabled\":true", NULL, "\"enabled\":false", NULL, NULL
@@ -47,7 +47,7 @@ run_server(int listen_fd)
         "\"reason\":\"ssh_disabled\"}",
         "{\"v\":1,\"type\":\"DevSetDevd\",\"accepted\":true}",
         "{\"v\":1,\"type\":\"DevRestartDevd\",\"accepted\":true}",
-        "{\"v\":1,\"type\":\"DevRestartNetwork\",\"accepted\":true}"
+        "{\"v\":1,\"type\":\"NetworkRestart\",\"accepted\":true}"
     };
 
     for (int i = 0; i < 6; i++) {
@@ -135,8 +135,8 @@ main(void)
           "DevSetDevd accepted");
     CHECK(playos_trusted_dev_restart_devd(-1, reason, sizeof(reason)) == 0,
           "DevRestartDevd accepted");
-    CHECK(playos_trusted_dev_restart_network(-1, reason, sizeof(reason)) == 0,
-          "DevRestartNetwork accepted");
+    CHECK(playos_trusted_restart_network(-1, reason, sizeof(reason)) == 0,
+          "NetworkRestart accepted");
 
     close(fd);
     waitpid(pid, &status, 0);
