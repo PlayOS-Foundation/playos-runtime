@@ -1,6 +1,6 @@
 # AGENTS.md — playos-runtime
 
-> **Implementation status:** 🟢 Protocol XML, the trusted control-socket client (`libplayos-trusted`) and the shared durable store (`libplayos-store`, Sprint 102 / ADR-0023). `protocols/playos-v1.xml` defines the private Wayland interfaces; `src/trusted_control.c` builds `libplayos-trusted`; `src/store.c` + `include/playos-runtime/store.h` build `libplayos-store`. The IPC framing sources it links against live in `playos-init/ipc/` (canonical, also mirrored under `playos-refdistro/src/playos-init/ipc/`).
+> **Implementation status:** 🟢 Protocol XML, the trusted control-socket client (`libplayos-trusted`), the shared durable store (`libplayos-store`, Sprint 102 / ADR-0023) and the package/catalog verification library (`libplayos-verify`, Sprint 24). `protocols/playos-v1.xml` defines the private Wayland interfaces; `src/trusted_control.c` builds `libplayos-trusted`; `src/store.c` + `include/playos-runtime/store.h` build `libplayos-store`. The IPC framing sources it links against live in `playos-init/ipc/` (canonical, also mirrored under `playos-refdistro/src/playos-init/ipc/`).
 
 This repository defines the **internal runtime protocols** — the Wayland protocol XML and IPC message types that connect `playos-init`, `playos-compositor`, `playos-shell`, and `playos-overlay`. Games do not use this directly; they go through `libplayos` (see `playos-platform-api`).
 
@@ -19,13 +19,19 @@ protocols/
 
 include/playos-runtime/
 ├── trusted_control.h   ← libplayos-trusted public API (control-socket client)
-└── store.h             ← libplayos-store API (versioned atomic durable store)
+├── store.h             ← libplayos-store API (versioned atomic durable store)
+└── verify.h            ← libplayos-verify API (GPK1/catalog/entitlement verification)
 
 src/
-└── trusted_control.c   ← synchronous and fire-and-forget control messages
+├── trusted_control.c   ← synchronous and fire-and-forget control messages
+├── store.c             ← durable JSON envelope store (S102)
+├── verify.c            ← bounded JSON + GPK1/catalog/entitlement verifier (S24)
+├── verify_sha256.c / verify_sha512.c / verify_ed25519.c ← self-contained crypto (renamed from init)
 
 tests/
-└── test_trusted_control.c
+├── test_trusted_control.c
+├── test_store.c
+└── test_verify.c + fixtures/ (S24 golden + negative packages/catalogs)
 
 CMakeLists.txt           ← trusted client + wayland-scanner glue generation
 ```

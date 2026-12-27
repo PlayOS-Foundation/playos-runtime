@@ -48,6 +48,27 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(playos-store PRIVATE -Wall -Wextra)
 endif()
 
+# ── Shared package/catalog verification (Sprint 24) ─────────
+add_library(playos-verify STATIC
+    src/verify.c
+    src/verify_sha256.c
+    src/verify_sha512.c
+    src/verify_ed25519.c
+)
+target_include_directories(playos-verify PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_include_directories(playos-verify PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(playos-verify PRIVATE
+    _POSIX_C_SOURCE=200809L
+    _DEFAULT_SOURCE
+)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(playos-verify PRIVATE -Wall -Wextra)
+endif()
+
 # ── Installation ─────────────────────────────────────────────
 install(
     DIRECTORY protocols/
@@ -61,7 +82,7 @@ install(
     FILES_MATCHING PATTERN "*.h"
 )
 
-install(TARGETS playos-trusted playos-store
+install(TARGETS playos-trusted playos-store playos-verify
     ARCHIVE DESTINATION lib
 )
 
@@ -184,4 +205,17 @@ if(BUILD_TESTS)
         target_compile_options(test-store PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME store COMMAND test-store)
+
+    # Sprint 24: package/catalog/entitlement verification.
+    add_executable(test-verify tests/test_verify.c)
+    target_link_libraries(test-verify PRIVATE playos-verify)
+    target_compile_definitions(test-verify PRIVATE
+        _POSIX_C_SOURCE=200809L
+        _DEFAULT_SOURCE
+        VERIFY_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+    )
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(test-verify PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME verify COMMAND test-verify)
 endif()
