@@ -605,6 +605,159 @@ static void test_entitlement(void)
           "entitlement wrong key rejected");
 }
 
+
+static void test_delta(void)
+{
+    unsigned char devkey[32], wrongkey[32];
+    char path[1024], file[4096], base[1024], dest[1024];
+    char err[64], detail[256];
+    char tmpl[] = "/tmp/playos-verify-delta-XXXXXX";
+    char *dir;
+    struct playos_verify_delta info;
+    struct playos_verify_gpk ginfo;
+    struct playos_verify_delta_index idx;
+    char *data;
+    size_t len = 0;
+    int rc;
+
+    playos_verify_pubkey_parse(PLAYOS_VERIFY_DEV_PUBKEY_HEX, devkey);
+    memset(wrongkey, 0x5a, sizeof(wrongkey));
+    fixture_path(path, sizeof(path), "fixture-to-1.0.1.gpd");
+    rc = playos_verify_delta(path, devkey, 1, "x86_64", &info,
+                             err, sizeof(err), detail, sizeof(detail));
+    CHECK(rc == 0, "valid delta verifies");
+    if (rc == 0) {
+        CHECK(strcmp(info.app_id, "com.playos.s24-verify") == 0, "delta app_id");
+        CHECK(strcmp(info.from_version, "1.0.0") == 0, "delta from_version");
+        CHECK(strcmp(info.to_version, "1.0.1") == 0, "delta to_version");
+        CHECK(info.file_count == 3, "delta file_count");
+    }
+    rc = playos_verify_delta(path, wrongkey, 1, "x86_64", NULL,
+                             err, sizeof(err), detail, sizeof(detail));
+    CHECK(rc != 0 && strcmp(err, "invalid_signature") == 0,
+          "delta wrong key rejected");
+    rc = playos_verify_delta(path, devkey, 1, "aarch64", NULL,
+                             err, sizeof(err), detail, sizeof(detail));
+    CHECK(rc != 0 && strcmp(err, "arch_mismatch") == 0,
+          "delta arch rejected");
+
+    dir = mkdtemp(tmpl);
+    CHECK(dir != NULL, "mkdtemp delta");
+    if (dir) {
+        snprintf(base, sizeof(base), "%s/base", dir);
+        snprintf(dest, sizeof(dest), "%s/dest", dir);
+        fixture_path(path, sizeof(path), "fixture.gpk");
+        rc = playos_verify_gpk_extract(path, base, devkey, 1, "x86_64",
+                                       &ginfo, err, sizeof(err),
+                                       detail, sizeof(detail));
+        CHECK(rc == 0, "delta base extract");
+        if (rc == 0)
+            playos_verify_gpk_free(&ginfo);
+        fixture_path(path, sizeof(path), "fixture-to-1.0.1.gpd");
+        memset(&info, 0, sizeof(info));
+        rc = playos_verify_delta_apply(path, base, dest, devkey, 1,
+                                       "x86_64", "com.playos.s24-verify",
+                                       "1.0.0", "1.0.1", NULL, NULL,
+                                       &info, err, sizeof(err), detail,
+                                       sizeof(detail));
+        CHECK(rc == 0, "delta apply succeeds");
+        if (rc == 0) {
+            struct stat st;
+            snprintf(file, sizeof(file), "%s/bin/game", dest);
+            CHECK(stat(file, &st) == 0 && (st.st_mode & 0777) == 0755,
+                  "delta applies executable mode");
+            snprintf(file, sizeof(file), "%s/manifest.json", dest);
+            CHECK(stat(file, &st) == 0 && st.st_size > 0,
+                  "delta applies manifest");
+            CHECK(strcmp(info.to_version, "1.0.1") == 0, "delta apply info");
+        }
+        /* Tamper base file -> base_mismatch and dest cleaned. */
+        snprintf(file, sizeof(file), "%s/assets/icon.png", base);
+        {
+            FILE *f = fopen(file, "wb");
+            if (f) {
+                fwrite("tamper", 1, 6, f);
+                fclose(f);
+            }
+        }
+        rc = playos_verify_delta_apply(path, base, dest, devkey, 1, "x86_64",
+                                       "com.playos.s24-verify", "1.0.0",
+                                       "1.0.1", NULL, NULL, NULL,
+                                       err, sizeof(err), detail, sizeof(detail));
+        CHECK(rc != 0 && strcmp(err, "base_mismatch") == 0,
+              "delta base mismatch rejected");
+        {
+            struct stat st;
+            CHECK(stat(dest, &st) != 0, "delta failure cleans dest");
+        }
+        /* Tampered delta signature -> invalid_signature. */
+        {
+            size_t glen = 0;
+            char *g = read_file("fixture-to-1.0.1.gpd", &glen);
+            if (g) {
+                snprintf(file, sizeof(file), "%s/bad.gpd", dir);
+                g[glen - 1] ^= 0x01;
+                {
+                    FILE *tf = fopen(file, "wb");
+                    if (tf) {
+                        fwrite(g, 1, glen, tf);
+                        fclose(tf);
+                    }
+                }
+                free(g);
+                rc = playos_verify_delta(file, devkey, 1, "x86_64", NULL,
+                                         err, sizeof(err), detail,
+                                         sizeof(detail));
+                CHECK(rc != 0 && strcmp(err, "invalid_signature") == 0,
+                      "tampered delta signature rejected");
+            }
+        }
+        {
+            char cmd[1400];
+            snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
+            if (system(cmd) != 0) { /* best effort */ }
+        }
+    }
+
+    /* deltas-v1 signed index */
+    data = read_file("deltas.json", &len);
+    CHECK(data != NULL, "deltas index fixture");
+    if (data) {
+        char *pk = read_file("deltas.key.pub", NULL);
+        unsigned char storekey[32];
+        if (pk) {
+            memcpy(storekey, pk, 32);
+            free(pk);
+        } else {
+            memset(storekey, 0, 32);
+        }
+        memset(&idx, 0, sizeof(idx));
+        rc = playos_verify_deltas_index(data, len, storekey, "fixture-store",
+                                        &idx, err, sizeof(err), detail,
+                                        sizeof(detail));
+        CHECK(rc == 0, "deltas index verifies");
+        if (rc == 0) {
+            CHECK(idx.deltas_version == 1 && idx.item_count == 1,
+                  "deltas index item count");
+            if (idx.item_count == 1)
+                CHECK(strcmp(idx.items[0].to_version, "1.0.1") == 0,
+                      "deltas index item fields");
+            playos_verify_delta_index_free(&idx);
+        }
+        rc = playos_verify_deltas_index(data, len, wrongkey, "fixture-store",
+                                        NULL, err, sizeof(err), detail,
+                                        sizeof(detail));
+        CHECK(rc != 0 && strcmp(err, "invalid_deltas_signature") == 0,
+              "deltas index wrong key rejected");
+        rc = playos_verify_deltas_index(data, len, storekey, "other",
+                                        NULL, err, sizeof(err), detail,
+                                        sizeof(detail));
+        CHECK(rc != 0 && strcmp(err, "invalid_deltas_signature") == 0,
+              "deltas index store mismatch rejected");
+        free(data);
+    }
+}
+
 int main(void)
 {
     test_primitives();
@@ -614,6 +767,7 @@ int main(void)
     test_gpk_extract();
     test_catalog();
     test_entitlement();
+    test_delta();
     if (failures) {
         fprintf(stderr, "test_verify: %d failure(s)\n", failures);
         return 1;

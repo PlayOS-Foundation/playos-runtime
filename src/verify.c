@@ -12,6 +12,7 @@
 #include "verify_crypto.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -2623,5 +2624,1542 @@ int playos_verify_entitlement_check(const char *json, size_t len,
 out:
     free(canon);
     playos_verify_json_free(dom);
+    return rc;
+}
+
+/* ── Sprint 132: .gpd delta packages and deltas-v1 index ───────────── */
+
+#define GPD_MAGIC "GPD1"
+#define GPD_MAX_OPS PLAYOS_VERIFY_DELTA_MAX_OPS
+#define GPD_MAX_INSERT_BYTES (4ULL * 1024ULL * 1024ULL * 1024ULL)
+#define GPD_PATH_MAX 2048
+
+struct gpd_file {
+    char           *path;
+    uint64_t        size;
+    unsigned char   sha[32];
+};
+
+struct gpd_op {
+    int             is_copy;
+    char           *source;
+    uint64_t        offset;
+    uint64_t        length;
+    uint64_t        size;
+    unsigned char   sha[32];
+};
+
+struct gpd_target_file {
+    char           *path;
+    uint64_t        size;
+    unsigned char   sha[32];
+    struct gpd_op  *ops;
+    size_t          op_count;
+};
+
+struct gpd_header {
+    char                    app_id[PLAYOS_VERIFY_APP_ID_MAX];
+    char                    from_version[PLAYOS_VERIFY_VERSION_MAX];
+    char                    to_version[PLAYOS_VERIFY_VERSION_MAX];
+    char                    from_sha_hex[PLAYOS_VERIFY_SHA256_MAX];
+    char                    to_sha_hex[PLAYOS_VERIFY_SHA256_MAX];
+    unsigned char           from_pkg_sha[32];
+    unsigned char           to_pkg_sha[32];
+    unsigned char           from_merkle[32];
+    unsigned char           to_merkle[32];
+    char                    architecture[PLAYOS_VERIFY_ALG_MAX];
+    int                     api_version;
+    uint64_t                payload_size;
+    char                    executable[PLAYOS_VERIFY_PATH_MAX];
+    char                   *manifest_canon;
+    size_t                  manifest_len;
+    struct gpd_file        *base_files;
+    size_t                  base_count;
+    struct gpd_target_file *target_files;
+    size_t                  target_count;
+    size_t                  total_ops;
+    uint64_t                insert_total;
+};
+
+static void gpd_header_free(struct gpd_header *h)
+{
+    size_t i, j;
+    if (!h)
+        return;
+    if (h->base_files) {
+        for (i = 0; i < h->base_count; i++)
+            free(h->base_files[i].path);
+        free(h->base_files);
+    }
+    if (h->target_files) {
+        for (i = 0; i < h->target_count; i++) {
+            struct gpd_target_file *tf = &h->target_files[i];
+            for (j = 0; j < tf->op_count; j++)
+                free(tf->ops[j].source);
+            free(tf->ops);
+            free(tf->path);
+        }
+        free(h->target_files);
+    }
+    free(h->manifest_canon);
+    memset(h, 0, sizeof(*h));
+}
+
+void playos_verify_delta_free(struct playos_verify_delta *info)
+{
+    if (info)
+        memset(info, 0, sizeof(*info));
+}
+
+void playos_verify_delta_index_free(struct playos_verify_delta_index *idx)
+{
+    if (!idx)
+        return;
+    free(idx->items);
+    free(idx->canonical);
+    memset(idx, 0, sizeof(*idx));
+}
+
+static int gpd_key_in(const char *k, const char *const *list, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (strcmp(k, list[i]) == 0)
+            return 1;
+    return 0;
+}
+
+static int gpd_object_keys_allowed(const struct playos_verify_json *o,
+                                   const char *const *allowed, size_t n)
+{
+    size_t i;
+    for (i = 0; i < o->member_count; i++)
+        if (!gpd_key_in(o->keys[i], allowed, n))
+            return 0;
+    return 1;
+}
+
+static int gpd_object_require(const struct playos_verify_json *o,
+                              const char *const *required, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (!playos_verify_json_get(o, required[i]))
+            return 0;
+    return 1;
+}
+
+static int gpd_uint(const struct playos_verify_json *v, uint64_t *out)
+{
+    if (!j_is_int(v) || v->integer < 0)
+        return -1;
+    *out = (uint64_t)v->integer;
+    return 0;
+}
+
+static int gpd_version_ok(const char *v)
+{
+    size_t i, n;
+    if (!v)
+        return 0;
+    n = strlen(v);
+    if (n == 0 || n >= PLAYOS_VERIFY_VERSION_MAX)
+        return 0;
+    if (!((v[0] >= 'a' && v[0] <= 'z') || (v[0] >= 'A' && v[0] <= 'Z') ||
+          (v[0] >= '0' && v[0] <= '9')))
+        return 0;
+    for (i = 1; i < n; i++) {
+        unsigned char c = (unsigned char)v[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '+' ||
+              c == '-'))
+            return 0;
+    }
+    return 1;
+}
+
+static int gpd_parse_base_files(const struct playos_verify_json *arr,
+                                struct gpd_file **out, size_t *out_count,
+                                char *error, size_t error_size,
+                                char *detail, size_t detail_size)
+{
+    static const char *allowed[] = {"path", "size", "sha256"};
+    size_t i, n;
+    struct gpd_file *files;
+    const char *prev = NULL;
+
+    *out = NULL;
+    *out_count = 0;
+    if (!arr || arr->type != PLAYOS_VERIFY_JSON_ARRAY || arr->item_count == 0 ||
+        arr->item_count > PLAYOS_VERIFY_DELTA_MAX_FILES) {
+        set_err(error, error_size, "invalid_header");
+        set_detail(detail, detail_size, "base.files invalid");
+        return -1;
+    }
+    n = arr->item_count;
+    files = calloc(n, sizeof(*files));
+    if (!files) {
+        set_err(error, error_size, "invalid_header");
+        return -1;
+    }
+    for (i = 0; i < n; i++) {
+        const struct playos_verify_json *e = arr->items[i];
+        const char *path, *sha;
+        uint64_t size;
+        if (!e || e->type != PLAYOS_VERIFY_JSON_OBJECT ||
+            !gpd_object_keys_allowed(e, allowed, 3) || e->member_count != 3 ||
+            !gpd_object_require(e, allowed, 3)) {
+            set_err(error, error_size, "invalid_header");
+            set_detail(detail, detail_size, "base.files[%zu] invalid", i);
+            goto fail;
+        }
+        path = j_str(playos_verify_json_get(e, "path"));
+        sha = j_str(playos_verify_json_get(e, "sha256"));
+        if (!path || !playos_verify_safe_rel_path(path)) {
+            set_err(error, error_size, "unsafe_path");
+            goto fail;
+        }
+        if (prev && strcmp(prev, path) >= 0) {
+            set_err(error, error_size, "invalid_header");
+            set_detail(detail, detail_size, "base.files not sorted/unique");
+            goto fail;
+        }
+        if (gpd_uint(playos_verify_json_get(e, "size"), &size) != 0 ||
+            !hex64_ok(sha) || hex64_parse(sha, files[i].sha) != 0) {
+            set_err(error, error_size, "invalid_header");
+            goto fail;
+        }
+        files[i].path = dup_n(path, strlen(path));
+        if (!files[i].path) {
+            set_err(error, error_size, "invalid_header");
+            goto fail;
+        }
+        files[i].size = size;
+        prev = files[i].path;
+    }
+    *out = files;
+    *out_count = n;
+    return 0;
+fail:
+    for (i = 0; i < n; i++)
+        free(files[i].path);
+    free(files);
+    return -1;
+}
+
+static int gpd_find_base(struct gpd_file *files, size_t n, const char *path)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (strcmp(files[i].path, path) == 0)
+            return (int)i;
+    return -1;
+}
+
+static int gpd_parse_target_files(const struct playos_verify_json *arr,
+                                  const struct gpd_header *h,
+                                  struct gpd_target_file **out, size_t *out_count,
+                                  size_t *ops_total, uint64_t *insert_total,
+                                  char *error, size_t error_size,
+                                  char *detail, size_t detail_size)
+{
+    static const char *allowed[] = {"path", "size", "sha256", "recipe"};
+    static const char *copy_allowed[] = {"op", "source", "offset", "length"};
+    static const char *insert_allowed[] = {"op", "size", "sha256"};
+    size_t i, n;
+    struct gpd_target_file *files;
+    const char *prev = NULL;
+    int has_manifest = 0;
+
+    *out = NULL;
+    *out_count = 0;
+    *ops_total = 0;
+    *insert_total = 0;
+    if (!arr || arr->type != PLAYOS_VERIFY_JSON_ARRAY || arr->item_count == 0 ||
+        arr->item_count > PLAYOS_VERIFY_DELTA_MAX_FILES) {
+        set_err(error, error_size, "invalid_header");
+        set_detail(detail, detail_size, "target.files invalid");
+        return -1;
+    }
+    n = arr->item_count;
+    files = calloc(n, sizeof(*files));
+    if (!files) {
+        set_err(error, error_size, "invalid_header");
+        return -1;
+    }
+    for (i = 0; i < n; i++) {
+        const struct playos_verify_json *e = arr->items[i];
+        const struct playos_verify_json *recipe;
+        const char *path, *sha;
+        uint64_t size, covered = 0;
+        size_t j;
+        if (!e || e->type != PLAYOS_VERIFY_JSON_OBJECT ||
+            !gpd_object_keys_allowed(e, allowed, 4) || e->member_count != 4 ||
+            !gpd_object_require(e, allowed, 4)) {
+            set_err(error, error_size, "invalid_header");
+            set_detail(detail, detail_size, "target.files[%zu] invalid", i);
+            goto fail;
+        }
+        path = j_str(playos_verify_json_get(e, "path"));
+        sha = j_str(playos_verify_json_get(e, "sha256"));
+        if (!path || !playos_verify_safe_rel_path(path)) {
+            set_err(error, error_size, "unsafe_path");
+            goto fail;
+        }
+        if (prev && strcmp(prev, path) >= 0) {
+            set_err(error, error_size, "invalid_header");
+            set_detail(detail, detail_size, "target.files not sorted/unique");
+            goto fail;
+        }
+        if (strcmp(path, "manifest.json") == 0)
+            has_manifest = 1;
+        if (gpd_uint(playos_verify_json_get(e, "size"), &size) != 0 ||
+            !hex64_ok(sha) || hex64_parse(sha, files[i].sha) != 0) {
+            set_err(error, error_size, "invalid_header");
+            goto fail;
+        }
+        recipe = playos_verify_json_get(e, "recipe");
+        if (!recipe || recipe->type != PLAYOS_VERIFY_JSON_ARRAY ||
+            recipe->item_count == 0) {
+            set_err(error, error_size, "invalid_header");
+            goto fail;
+        }
+        files[i].ops = calloc(recipe->item_count, sizeof(*files[i].ops));
+        if (!files[i].ops) {
+            set_err(error, error_size, "invalid_header");
+            goto fail;
+        }
+        files[i].path = dup_n(path, strlen(path));
+        if (!files[i].path) {
+            set_err(error, error_size, "invalid_header");
+            goto fail;
+        }
+        files[i].size = size;
+        files[i].op_count = recipe->item_count;
+        for (j = 0; j < recipe->item_count; j++) {
+            const struct playos_verify_json *o = recipe->items[j];
+            const char *op;
+            struct gpd_op *dst = &files[i].ops[j];
+            if (!o || o->type != PLAYOS_VERIFY_JSON_OBJECT) {
+                set_err(error, error_size, "invalid_header");
+                goto fail;
+            }
+            op = j_str(playos_verify_json_get(o, "op"));
+            if (!op) {
+                set_err(error, error_size, "invalid_header");
+                goto fail;
+            }
+            (*ops_total)++;
+            if (*ops_total > GPD_MAX_OPS) {
+                set_err(error, error_size, "invalid_header");
+                set_detail(detail, detail_size, "delta op count exceeds limit");
+                goto fail;
+            }
+            if (strcmp(op, "copy") == 0) {
+                const char *src;
+                uint64_t off, len;
+                int bi;
+                if (!gpd_object_keys_allowed(o, copy_allowed, 4) ||
+                    o->member_count != 4 ||
+                    !gpd_object_require(o, copy_allowed, 4)) {
+                    set_err(error, error_size, "invalid_header");
+                    goto fail;
+                }
+                src = j_str(playos_verify_json_get(o, "source"));
+                if (!src || !playos_verify_safe_rel_path(src)) {
+                    set_err(error, error_size, "unsafe_path");
+                    goto fail;
+                }
+                if (gpd_uint(playos_verify_json_get(o, "offset"), &off) != 0 ||
+                    gpd_uint(playos_verify_json_get(o, "length"), &len) != 0) {
+                    set_err(error, error_size, "invalid_header");
+                    goto fail;
+                }
+                bi = gpd_find_base(h->base_files, h->base_count, src);
+                if (bi < 0 || off > h->base_files[bi].size ||
+                    len > h->base_files[bi].size - off ||
+                    covered > UINT64_MAX - len) {
+                    set_err(error, error_size, "base_mismatch");
+                    set_detail(detail, detail_size, "copy source/range invalid");
+                    goto fail;
+                }
+                dst->is_copy = 1;
+                dst->source = dup_n(src, strlen(src));
+                if (!dst->source) {
+                    set_err(error, error_size, "invalid_header");
+                    goto fail;
+                }
+                dst->offset = off;
+                dst->length = len;
+                covered += len;
+            } else if (strcmp(op, "insert") == 0) {
+                uint64_t sz;
+                const char *ih;
+                if (!gpd_object_keys_allowed(o, insert_allowed, 3) ||
+                    o->member_count != 3 ||
+                    !gpd_object_require(o, insert_allowed, 3)) {
+                    set_err(error, error_size, "invalid_header");
+                    goto fail;
+                }
+                ih = j_str(playos_verify_json_get(o, "sha256"));
+                if (gpd_uint(playos_verify_json_get(o, "size"), &sz) != 0 ||
+                    !hex64_ok(ih) || hex64_parse(ih, dst->sha) != 0) {
+                    set_err(error, error_size, "invalid_header");
+                    goto fail;
+                }
+                if (sz > GPD_MAX_INSERT_BYTES - *insert_total ||
+                    covered > UINT64_MAX - sz) {
+                    set_err(error, error_size, "size_mismatch");
+                    goto fail;
+                }
+                dst->size = sz;
+                *insert_total += sz;
+                covered += sz;
+            } else {
+                set_err(error, error_size, "invalid_header");
+                set_detail(detail, detail_size, "unknown delta op %s", op);
+                goto fail;
+            }
+        }
+        if (covered != size) {
+            set_err(error, error_size, "size_mismatch");
+            set_detail(detail, detail_size, "recipe size mismatch for %s", path);
+            goto fail;
+        }
+        prev = files[i].path;
+    }
+    if (!has_manifest) {
+        set_err(error, error_size, "manifest_mismatch");
+        set_detail(detail, detail_size, "delta has no manifest.json target entry");
+        goto fail;
+    }
+    *out = files;
+    *out_count = n;
+    return 0;
+fail:
+    for (i = 0; i < n; i++) {
+        size_t j;
+        for (j = 0; j < files[i].op_count; j++)
+            free(files[i].ops[j].source);
+        free(files[i].ops);
+        free(files[i].path);
+    }
+    free(files);
+    return -1;
+}
+
+static int gpd_parse_side(const struct playos_verify_json *o,
+                          const char *label, int is_target,
+                          char *version, size_t version_sz,
+                          char *sha_hex, size_t sha_hex_sz,
+                          unsigned char sha[32],
+                          unsigned char merkle[32],
+                          char *error, size_t error_size,
+                          char *detail, size_t detail_size)
+{
+    const char *v = j_str(playos_verify_json_get(o, "version"));
+    const char *s = j_str(playos_verify_json_get(o, "package_sha256"));
+    const char *m = j_str(playos_verify_json_get(o, "merkle_root"));
+    (void)is_target;
+    if (!v || !gpd_version_ok(v) || strlen(v) >= version_sz) {
+        set_err(error, error_size, "invalid_header");
+        set_detail(detail, detail_size, "invalid %s.version", label);
+        return -1;
+    }
+    if (!s || !hex64_ok(s) || hex64_parse(s, sha) != 0 ||
+        !m || !hex64_ok(m) || hex64_parse(m, merkle) != 0) {
+        set_err(error, error_size, "invalid_header");
+        set_detail(detail, detail_size, "invalid %s hashes", label);
+        return -1;
+    }
+    snprintf(version, version_sz, "%s", v);
+    snprintf(sha_hex, sha_hex_sz, "%s", s);
+    return 0;
+}
+
+static int gpd_parse_header_bytes(const char *header_bytes, size_t header_len,
+                                  const unsigned char platform_key[32],
+                                  int max_api_version,
+                                  const char *expected_arch,
+                                  struct gpd_header *h,
+                                  char *error, size_t error_size,
+                                  char *detail, size_t detail_size)
+{
+    struct playos_verify_json *dom = NULL;
+    const struct playos_verify_json *v, *base, *target, *chunk;
+    char jerr[PLAYOS_VERIFY_ERROR_MAX + 64];
+    char *canon = NULL;
+    size_t canon_len = 0;
+    static const char *top_allowed[] = {"format", "sig_alg", "app_id",
+        "api_version", "architecture", "base", "target", "chunking"};
+    static const char *top_required[] = {"format", "sig_alg", "app_id",
+        "api_version", "architecture", "base", "target", "chunking"};
+    static const char *base_allowed[] = {"version", "package_sha256",
+        "merkle_root", "files"};
+    static const char *target_allowed[] = {"version", "package_sha256",
+        "payload_size", "merkle_root", "installed_manifest", "files",
+        "graphics"};
+    static const char *target_required[] = {"version", "package_sha256",
+        "payload_size", "merkle_root", "installed_manifest", "files"};
+    static const char *chunk_allowed[] = {"algorithm", "min", "avg", "max"};
+    const char *fmt, *sig_alg, *app_id, *arch;
+    const struct playos_verify_json *av, *installed;
+    char *tmp_canon = NULL;
+    size_t tmp_len = 0;
+    size_t i;
+    int rc = -1;
+    (void)platform_key;
+
+    if (playos_verify_json_parse(header_bytes, header_len, &dom, jerr,
+                                 sizeof(jerr)) != 0) {
+        set_err(error, error_size, "invalid_header");
+        set_detail(detail, detail_size, "%s", jerr[0] ? jerr : "invalid delta JSON");
+        goto out;
+    }
+    if (!dom || dom->type != PLAYOS_VERIFY_JSON_OBJECT) {
+        set_err(error, error_size, "invalid_header");
+        goto out;
+    }
+    if (playos_verify_json_canonical(dom, NULL, &tmp_canon, &tmp_len) != 0 ||
+        tmp_len != header_len ||
+        memcmp(tmp_canon, header_bytes, header_len) != 0) {
+        set_err(error, error_size, "invalid_header");
+        set_detail(detail, detail_size, "delta header is not canonical JSON");
+        goto out;
+    }
+    v = dom;
+    if (!gpd_object_keys_allowed(v, top_allowed, 8) ||
+        v->member_count != 8 ||
+        !gpd_object_require(v, top_required, 8)) {
+        set_err(error, error_size, "invalid_header");
+        set_detail(detail, detail_size, "delta header missing/extra keys");
+        goto out;
+    }
+    fmt = j_str(playos_verify_json_get(v, "format"));
+    if (!fmt || strcmp(fmt, "gpd-1") != 0) {
+        set_err(error, error_size, "unsupported_format");
+        goto out;
+    }
+    sig_alg = j_str(playos_verify_json_get(v, "sig_alg"));
+    if (!sig_alg || strcmp(sig_alg, "ed25519") != 0) {
+        set_err(error, error_size, "invalid_header");
+        goto out;
+    }
+    app_id = j_str(playos_verify_json_get(v, "app_id"));
+    arch = j_str(playos_verify_json_get(v, "architecture"));
+    if (!app_id || !playos_verify_safe_id(app_id) || !arch || !arch[0]) {
+        set_err(error, error_size, "invalid_header");
+        goto out;
+    }
+    av = playos_verify_json_get(v, "api_version");
+    if (!j_is_int(av) || av->integer < 1 || av->integer > 1000000) {
+        set_err(error, error_size, "invalid_header");
+        goto out;
+    }
+    if (max_api_version > 0 && av->integer > max_api_version) {
+        set_err(error, error_size, "api_too_new");
+        set_detail(detail, detail_size, "delta requires api_version %lld",
+                   av->integer);
+        goto out;
+    }
+    if (expected_arch && expected_arch[0] && strcmp(arch, expected_arch) != 0) {
+        set_err(error, error_size, "arch_mismatch");
+        goto out;
+    }
+    copy_field(h->app_id, sizeof(h->app_id), app_id);
+    copy_field(h->architecture, sizeof(h->architecture), arch);
+    h->api_version = (int)av->integer;
+
+    base = playos_verify_json_get(v, "base");
+    target = playos_verify_json_get(v, "target");
+    chunk = playos_verify_json_get(v, "chunking");
+    if (!base || base->type != PLAYOS_VERIFY_JSON_OBJECT ||
+        !gpd_object_keys_allowed(base, base_allowed, 4) ||
+        base->member_count != 4 ||
+        !gpd_object_require(base, base_allowed, 4)) {
+        set_err(error, error_size, "invalid_header");
+        set_detail(detail, detail_size, "delta base invalid");
+        goto out;
+    }
+    if (!target || target->type != PLAYOS_VERIFY_JSON_OBJECT ||
+        !gpd_object_keys_allowed(target, target_allowed, 7) ||
+        !gpd_object_require(target, target_required, 6)) {
+        set_err(error, error_size, "invalid_header");
+        set_detail(detail, detail_size, "delta target invalid");
+        goto out;
+    }
+    if (gpd_parse_side(base, "base", 0, h->from_version,
+                       sizeof(h->from_version), h->from_sha_hex,
+                       sizeof(h->from_sha_hex), h->from_pkg_sha,
+                       h->from_merkle, error, error_size, detail,
+                       detail_size) != 0)
+        goto out;
+    if (gpd_parse_side(target, "target", 1, h->to_version,
+                       sizeof(h->to_version), h->to_sha_hex,
+                       sizeof(h->to_sha_hex), h->to_pkg_sha,
+                       h->to_merkle, error, error_size, detail,
+                       detail_size) != 0)
+        goto out;
+    if (gpd_uint(playos_verify_json_get(target, "payload_size"),
+                 &h->payload_size) != 0 || h->payload_size == 0) {
+        set_err(error, error_size, "invalid_header");
+        goto out;
+    }
+    if (gpd_parse_base_files(playos_verify_json_get(base, "files"),
+                             &h->base_files, &h->base_count,
+                             error, error_size, detail, detail_size) != 0)
+        goto out;
+    if (gpd_parse_target_files(playos_verify_json_get(target, "files"), h,
+                               &h->target_files, &h->target_count,
+                               &h->total_ops, &h->insert_total,
+                               error, error_size, detail, detail_size) != 0)
+        goto out;
+    {
+        uint64_t sum = 0;
+        for (i = 0; i < h->target_count; i++) {
+            if (sum > UINT64_MAX - h->target_files[i].size) {
+                set_err(error, error_size, "size_mismatch");
+                goto out;
+            }
+            sum += h->target_files[i].size;
+        }
+        if (sum != h->payload_size) {
+            set_err(error, error_size, "size_mismatch");
+            set_detail(detail, detail_size, "target.payload_size mismatch");
+            goto out;
+        }
+    }
+    installed = playos_verify_json_get(target, "installed_manifest");
+    if (!installed || installed->type != PLAYOS_VERIFY_JSON_OBJECT) {
+        set_err(error, error_size, "invalid_manifest");
+        goto out;
+    }
+    {
+        const char *mid = j_str(playos_verify_json_get(installed, "id"));
+        const char *exe = j_str(playos_verify_json_get(installed, "executable"));
+        if (!mid || strcmp(mid, h->app_id) != 0) {
+            set_err(error, error_size, "manifest_mismatch");
+            goto out;
+        }
+        if (!exe || !manifest_path_ok(exe)) {
+            set_err(error, error_size, "invalid_manifest");
+            goto out;
+        }
+        copy_field(h->executable, sizeof(h->executable), exe);
+    }
+    if (validate_manifest_dom(installed, max_api_version,
+                              detail, detail_size) != 0) {
+        set_err(error, error_size, "invalid_manifest");
+        goto out;
+    }
+    if (playos_verify_json_canonical(installed, NULL, &canon, &canon_len) != 0) {
+        set_err(error, error_size, "invalid_manifest");
+        goto out;
+    }
+    h->manifest_canon = canon;
+    h->manifest_len = canon_len;
+    canon = NULL;
+
+    if (!chunk || chunk->type != PLAYOS_VERIFY_JSON_OBJECT ||
+        !gpd_object_keys_allowed(chunk, chunk_allowed, 4) ||
+        chunk->member_count != 4 ||
+        !gpd_object_require(chunk, chunk_allowed, 4)) {
+        set_err(error, error_size, "invalid_header");
+        set_detail(detail, detail_size, "delta chunking invalid");
+        goto out;
+    }
+    {
+        const char *alg = j_str(playos_verify_json_get(chunk, "algorithm"));
+        uint64_t mn, av2, mx;
+        if (!alg || strcmp(alg, "cdc-gear64") != 0 ||
+            gpd_uint(playos_verify_json_get(chunk, "min"), &mn) != 0 ||
+            gpd_uint(playos_verify_json_get(chunk, "avg"), &av2) != 0 ||
+            gpd_uint(playos_verify_json_get(chunk, "max"), &mx) != 0 ||
+            mn < 1024 || av2 < 1024 || mx < 1024) {
+            set_err(error, error_size, "invalid_header");
+            goto out;
+        }
+    }
+    rc = 0;
+out:
+    free(tmp_canon);
+    free(canon);
+    playos_verify_json_free(dom);
+    return rc;
+}
+
+static int gpd_open_verify(const char *delta_path,
+                           const unsigned char platform_key[32],
+                           int max_api_version,
+                           const char *expected_arch,
+                           struct gpd_header *h,
+                           int *out_fd,
+                           uint64_t *out_blobs_start,
+                           uint64_t *out_trailer_start,
+                           char *error, size_t error_size,
+                           char *detail, size_t detail_size)
+{
+    int fd = -1;
+    struct stat st;
+    unsigned char prefix[8];
+    uint32_t header_len;
+    char *header_bytes = NULL;
+    uint64_t file_size, blobs_start, trailer_start, consumed = 0;
+    unsigned char sig[64];
+    unsigned char raw_siglen[4];
+    size_t i, j;
+    int rc = -1;
+
+    if (out_fd)
+        *out_fd = -1;
+    memset(h, 0, sizeof(*h));
+    fd = open(delta_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        set_err(error, error_size, "invalid_structure");
+        set_detail(detail, detail_size, "cannot open delta: %s", strerror(errno));
+        return -1;
+    }
+    if (fstat(fd, &st) != 0 || st.st_size < 8) {
+        set_err(error, error_size, "unsupported_format");
+        goto out;
+    }
+    file_size = (uint64_t)st.st_size;
+    if (pread_full(fd, prefix, 8, 0) != 0 ||
+        memcmp(prefix, GPD_MAGIC, 4) != 0) {
+        set_err(error, error_size, "unsupported_format");
+        set_detail(detail, detail_size, "unsupported delta format (bad magic)");
+        goto out;
+    }
+    header_len = le32(prefix + 4);
+    if (header_len == 0 || header_len > PLAYOS_VERIFY_DELTA_HEADER_MAX ||
+        8ULL + header_len > file_size) {
+        set_err(error, error_size, "invalid_structure");
+        goto out;
+    }
+    header_bytes = malloc((size_t)header_len + 1);
+    if (!header_bytes || pread_full(fd, header_bytes, header_len, 8) != 0) {
+        set_err(error, error_size, "invalid_structure");
+        goto out;
+    }
+    blobs_start = 8ULL + header_len;
+    trailer_start = file_size - (4 + 64);
+    if (trailer_start < blobs_start) {
+        set_err(error, error_size, "invalid_structure");
+        goto out;
+    }
+    if (pread_full(fd, raw_siglen, 4, trailer_start) != 0 ||
+        le32(raw_siglen) != 64 ||
+        pread_full(fd, sig, 64, trailer_start + 4) != 0) {
+        set_err(error, error_size, "invalid_structure");
+        set_detail(detail, detail_size, "invalid delta signature trailer");
+        goto out;
+    }
+    if (gpd_parse_header_bytes(header_bytes, header_len, platform_key,
+                               max_api_version, expected_arch, h,
+                               error, error_size, detail, detail_size) != 0)
+        goto out;
+    if (trailer_start - blobs_start != h->insert_total) {
+        set_err(error, error_size, "size_mismatch");
+        set_detail(detail, detail_size, "delta payload size does not match recipes");
+        goto out;
+    }
+    if (lseek(fd, 0, SEEK_SET) < 0) {
+        set_err(error, error_size, "invalid_structure");
+        goto out;
+    }
+    {
+        struct sig_stream ss;
+        ss.fd = fd;
+        ss.remaining = trailer_start;
+        if (playos_vc_ed25519_stream(sig, platform_key, sig_stream_read, &ss,
+                                     trailer_start) != 0) {
+            set_err(error, error_size, "invalid_signature");
+            set_detail(detail, detail_size, "delta signature verification failed");
+            goto out;
+        }
+    }
+    /* Verify insert blobs in recipe order. */
+    {
+        unsigned char buf[GPK_CHUNK];
+        uint64_t off = blobs_start;
+        for (i = 0; i < h->target_count; i++) {
+            struct gpd_target_file *tf = &h->target_files[i];
+            for (j = 0; j < tf->op_count; j++) {
+                struct gpd_op *op = &tf->ops[j];
+                playos_vc_sha256_ctx ctx;
+                unsigned char dig[32];
+                uint64_t left;
+                if (op->is_copy)
+                    continue;
+                playos_vc_sha256_init(&ctx);
+                left = op->size;
+                while (left > 0) {
+                    size_t want = sizeof(buf);
+                    if ((uint64_t)want > left)
+                        want = (size_t)left;
+                    if (pread_full(fd, buf, want, off) != 0) {
+                        set_err(error, error_size, "invalid_structure");
+                        set_detail(detail, detail_size, "truncated delta insert blob");
+                        goto out;
+                    }
+                    playos_vc_sha256_update(&ctx, buf, want);
+                    off += want;
+                    left -= want;
+                    consumed += want;
+                }
+                playos_vc_sha256_final(&ctx, dig);
+                if (memcmp(dig, op->sha, 32) != 0) {
+                    set_err(error, error_size, "hash_mismatch");
+                    set_detail(detail, detail_size, "delta insert blob hash mismatch");
+                    goto out;
+                }
+            }
+        }
+        if (consumed != h->insert_total) {
+            set_err(error, error_size, "size_mismatch");
+            goto out;
+        }
+    }
+    if (out_fd)
+        *out_fd = fd;
+    else
+        close(fd);
+    if (out_blobs_start)
+        *out_blobs_start = blobs_start;
+    if (out_trailer_start)
+        *out_trailer_start = trailer_start;
+    fd = -1;
+    rc = 0;
+out:
+    free(header_bytes);
+    if (fd >= 0)
+        close(fd);
+    if (rc != 0)
+        gpd_header_free(h);
+    return rc;
+}
+
+static void gpd_fill_info(const struct gpd_header *h,
+                          struct playos_verify_delta *info)
+{
+    if (!info)
+        return;
+    memset(info, 0, sizeof(*info));
+    copy_field(info->app_id, sizeof(info->app_id), h->app_id);
+    copy_field(info->from_version, sizeof(info->from_version), h->from_version);
+    copy_field(info->to_version, sizeof(info->to_version), h->to_version);
+    copy_field(info->from_sha256, sizeof(info->from_sha256), h->from_sha_hex);
+    copy_field(info->to_sha256, sizeof(info->to_sha256), h->to_sha_hex);
+    copy_field(info->architecture, sizeof(info->architecture), h->architecture);
+    info->api_version = h->api_version;
+    info->payload_size = h->payload_size;
+    info->file_count = h->target_count;
+}
+
+int playos_verify_delta(const char *delta_path,
+                        const unsigned char platform_key[32],
+                        int max_api_version,
+                        const char *expected_arch,
+                        struct playos_verify_delta *info,
+                        char *error, size_t error_size,
+                        char *detail, size_t detail_size)
+{
+    struct gpd_header h;
+    int fd = -1;
+    int rc;
+    if (info)
+        memset(info, 0, sizeof(*info));
+    if (error && error_size)
+        error[0] = '\0';
+    if (detail && detail_size)
+        detail[0] = '\0';
+    if (!delta_path || !platform_key) {
+        set_err(error, error_size, "invalid_structure");
+        return -1;
+    }
+    rc = gpd_open_verify(delta_path, platform_key, max_api_version,
+                         expected_arch, &h, &fd, NULL, NULL,
+                         error, error_size, detail, detail_size);
+    if (rc == 0) {
+        gpd_fill_info(&h, info);
+        if (fd >= 0)
+            close(fd);
+    }
+    gpd_header_free(&h);
+    return rc;
+}
+
+static int gpd_rm_rf(const char *path)
+{
+    struct stat st;
+    if (!path || !*path)
+        return 0;
+    if (lstat(path, &st) != 0)
+        return errno == ENOENT ? 0 : -1;
+    if (S_ISDIR(st.st_mode)) {
+        DIR *d = opendir(path);
+        struct dirent *de;
+        if (!d)
+            return -1;
+        while ((de = readdir(d)) != NULL) {
+            char child[GPD_PATH_MAX];
+            if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
+                continue;
+            if (snprintf(child, sizeof(child), "%s/%s", path, de->d_name) >=
+                (int)sizeof(child)) {
+                closedir(d);
+                return -1;
+            }
+            (void)gpd_rm_rf(child);
+        }
+        closedir(d);
+        return rmdir(path);
+    }
+    return unlink(path);
+}
+
+static int gpd_hash_file(const char *path, uint64_t expect_size,
+                         const unsigned char expect_sha[32])
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    unsigned char buf[GPK_CHUNK];
+    playos_vc_sha256_ctx ctx;
+    unsigned char dig[32];
+    struct stat st;
+    uint64_t total = 0;
+    int rc = -1;
+    if (fd < 0)
+        return -1;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        (uint64_t)st.st_size != expect_size)
+        goto out;
+    playos_vc_sha256_init(&ctx);
+    while (total < expect_size) {
+        size_t want = sizeof(buf);
+        ssize_t r;
+        if ((uint64_t)want > expect_size - total)
+            want = (size_t)(expect_size - total);
+        r = read(fd, buf, want);
+        if (r <= 0)
+            goto out;
+        playos_vc_sha256_update(&ctx, buf, (size_t)r);
+        total += (uint64_t)r;
+    }
+    playos_vc_sha256_final(&ctx, dig);
+    if (memcmp(dig, expect_sha, 32) != 0)
+        goto out;
+    rc = 0;
+out:
+    close(fd);
+    return rc;
+}
+
+struct gpd_base_check {
+    const struct gpd_header *h;
+    unsigned char *seen;
+};
+
+static int gpd_validate_base_rec(const char *root, const char *rel,
+                                 struct gpd_base_check *bc,
+                                 char *error, size_t error_size,
+                                 char *detail, size_t detail_size)
+{
+    char path[GPD_PATH_MAX];
+    DIR *d;
+    struct dirent *de;
+    int rc = -1;
+    if (snprintf(path, sizeof(path), "%s%s%s", root,
+                 rel[0] ? "/" : "", rel) >= (int)sizeof(path)) {
+        set_err(error, error_size, "base_mismatch");
+        return -1;
+    }
+    d = opendir(path);
+    if (!d) {
+        set_err(error, error_size, "base_mismatch");
+        set_detail(detail, detail_size, "cannot open base dir %s", path);
+        return -1;
+    }
+    while ((de = readdir(d)) != NULL) {
+        char child[PLAYOS_VERIFY_PATH_MAX];
+        char child_rel[PLAYOS_VERIFY_PATH_MAX];
+        struct stat st;
+        const char *name = de->d_name;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+            continue;
+        if (strlen(rel) > 0)
+            snprintf(child_rel, sizeof(child_rel), "%s/%s", rel, name);
+        else
+            snprintf(child_rel, sizeof(child_rel), "%s", name);
+        if (!playos_verify_safe_rel_path(child_rel)) {
+            set_err(error, error_size, "base_mismatch");
+            set_detail(detail, detail_size, "unsafe base path %s", child_rel);
+            closedir(d);
+            return -1;
+        }
+        if (snprintf(child, sizeof(child), "%s/%s", path, name) >=
+            (int)sizeof(child)) {
+            set_err(error, error_size, "base_mismatch");
+            closedir(d);
+            return -1;
+        }
+        if (lstat(child, &st) != 0) {
+            set_err(error, error_size, "base_mismatch");
+            closedir(d);
+            return -1;
+        }
+        if (S_ISLNK(st.st_mode)) {
+            set_err(error, error_size, "base_mismatch");
+            set_detail(detail, detail_size, "symlink in base: %s", child_rel);
+            closedir(d);
+            return -1;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            if (gpd_validate_base_rec(root, child_rel, bc,
+                                      error, error_size, detail, detail_size) != 0) {
+                closedir(d);
+                return -1;
+            }
+        } else if (S_ISREG(st.st_mode)) {
+            int idx = gpd_find_base((struct gpd_file *)bc->h->base_files,
+                                    bc->h->base_count, child_rel);
+            if (idx < 0) {
+                set_err(error, error_size, "base_mismatch");
+                set_detail(detail, detail_size, "extra base file %s", child_rel);
+                closedir(d);
+                return -1;
+            }
+            if (gpd_hash_file(child, bc->h->base_files[idx].size,
+                              bc->h->base_files[idx].sha) != 0) {
+                set_err(error, error_size, "base_mismatch");
+                set_detail(detail, detail_size, "base file mismatch %s", child_rel);
+                closedir(d);
+                return -1;
+            }
+            bc->seen[idx] = 1;
+        } else {
+            set_err(error, error_size, "base_mismatch");
+            closedir(d);
+            return -1;
+        }
+    }
+    closedir(d);
+    rc = 0;
+    return rc;
+}
+
+static int gpd_validate_base_dir(const char *base_dir, const struct gpd_header *h,
+                                 char *error, size_t error_size,
+                                 char *detail, size_t detail_size)
+{
+    struct gpd_base_check bc;
+    size_t i;
+    bc.h = h;
+    bc.seen = calloc(h->base_count ? h->base_count : 1, 1);
+    if (!bc.seen) {
+        set_err(error, error_size, "base_mismatch");
+        return -1;
+    }
+    if (gpd_validate_base_rec(base_dir, "", &bc, error, error_size,
+                              detail, detail_size) != 0) {
+        free(bc.seen);
+        return -1;
+    }
+    for (i = 0; i < h->base_count; i++) {
+        if (!bc.seen[i]) {
+            set_err(error, error_size, "base_mismatch");
+            set_detail(detail, detail_size, "base file missing: %s",
+                       h->base_files[i].path);
+            free(bc.seen);
+            return -1;
+        }
+    }
+    free(bc.seen);
+    return 0;
+}
+
+int playos_verify_delta_apply(const char *delta_path,
+                              const char *base_dir,
+                              const char *dest_dir,
+                              const unsigned char platform_key[32],
+                              int max_api_version,
+                              const char *expected_arch,
+                              const char *expect_app_id,
+                              const char *expect_from_version,
+                              const char *expect_to_version,
+                              const char *expect_target_pkg_sha256,
+                              const char *expect_base_pkg_sha256,
+                              struct playos_verify_delta *info,
+                              char *error, size_t error_size,
+                              char *detail, size_t detail_size)
+{
+    struct gpd_header h;
+    int fd = -1;
+    uint64_t blobs_start = 0, trailer_start = 0, insert_off;
+    unsigned char *leaves = NULL;
+    size_t i, j;
+    int rc = -1;
+    int has_manifest = 0;
+
+    if (info)
+        memset(info, 0, sizeof(*info));
+    if (error && error_size)
+        error[0] = '\0';
+    if (detail && detail_size)
+        detail[0] = '\0';
+    if (!delta_path || !base_dir || !dest_dir || !platform_key) {
+        set_err(error, error_size, "invalid_structure");
+        return -1;
+    }
+    if (gpd_open_verify(delta_path, platform_key, max_api_version,
+                        expected_arch, &h, &fd, &blobs_start, &trailer_start,
+                        error, error_size, detail, detail_size) != 0)
+        return -1;
+    if (expect_app_id && expect_app_id[0] &&
+        strcmp(expect_app_id, h.app_id) != 0) {
+        set_err(error, error_size, "catalog_mismatch");
+        set_detail(detail, detail_size, "delta app_id mismatch");
+        goto out;
+    }
+    if (expect_from_version && expect_from_version[0] &&
+        strcmp(expect_from_version, h.from_version) != 0) {
+        set_err(error, error_size, "catalog_mismatch");
+        set_detail(detail, detail_size, "delta from_version mismatch");
+        goto out;
+    }
+    if (expect_to_version && expect_to_version[0] &&
+        strcmp(expect_to_version, h.to_version) != 0) {
+        set_err(error, error_size, "catalog_mismatch");
+        set_detail(detail, detail_size, "delta to_version mismatch");
+        goto out;
+    }
+    if (expect_target_pkg_sha256 && expect_target_pkg_sha256[0] &&
+        strcmp(expect_target_pkg_sha256, h.to_sha_hex) != 0) {
+        set_err(error, error_size, "catalog_mismatch");
+        set_detail(detail, detail_size, "delta target package sha mismatch");
+        goto out;
+    }
+    if (expect_base_pkg_sha256 && expect_base_pkg_sha256[0] &&
+        strcmp(expect_base_pkg_sha256, h.from_sha_hex) != 0) {
+        set_err(error, error_size, "base_mismatch");
+        set_detail(detail, detail_size, "delta base package sha mismatch");
+        goto out;
+    }
+    if (gpd_validate_base_dir(base_dir, &h, error, error_size,
+                              detail, detail_size) != 0)
+        goto out;
+    if (mkdir_p(dest_dir) != 0) {
+        set_err(error, error_size, "install_failed");
+        goto out;
+    }
+    leaves = calloc(h.target_count, 32);
+    if (!leaves) {
+        set_err(error, error_size, "install_failed");
+        goto out;
+    }
+    insert_off = blobs_start;
+    for (i = 0; i < h.target_count; i++) {
+        struct gpd_target_file *tf = &h.target_files[i];
+        char outpath[GPD_PATH_MAX];
+        char dirpath[GPD_PATH_MAX];
+        char bpath[GPD_PATH_MAX];
+        int outfd = -1;
+        int bfd = -1;
+        playos_vc_sha256_ctx fctx, lctx;
+        unsigned char dig[32];
+        uint64_t written = 0;
+        const char *slash;
+        struct stat lst;
+
+        if (snprintf(outpath, sizeof(outpath), "%s/%s", dest_dir, tf->path) >=
+            (int)sizeof(outpath)) {
+            set_err(error, error_size, "unsafe_path");
+            goto file_fail;
+        }
+        snprintf(dirpath, sizeof(dirpath), "%s", outpath);
+        slash = strrchr(dirpath, '/');
+        if (slash) {
+            dirpath[slash - dirpath] = '\0';
+            if (dirpath[0] && mkdir_p(dirpath) != 0) {
+                set_err(error, error_size, "install_failed");
+                goto file_fail;
+            }
+        }
+        if (lstat(outpath, &lst) == 0 && S_ISLNK(lst.st_mode)) {
+            set_err(error, error_size, "unsafe_path");
+            goto file_fail;
+        }
+        outfd = open(outpath, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW |
+                              O_CLOEXEC, 0644);
+        if (outfd < 0) {
+            set_err(error, error_size, "install_failed");
+            set_detail(detail, detail_size, "cannot write %s", tf->path);
+            goto file_fail;
+        }
+        playos_vc_sha256_init(&fctx);
+        playos_vc_sha256_init(&lctx);
+        playos_vc_sha256_update(&lctx, (const unsigned char *)tf->path,
+                                strlen(tf->path));
+        {
+            unsigned char zero = 0;
+            playos_vc_sha256_update(&lctx, &zero, 1);
+        }
+        for (j = 0; j < tf->op_count; j++) {
+            struct gpd_op *op = &tf->ops[j];
+            if (op->is_copy) {
+                unsigned char buf[GPK_CHUNK];
+                uint64_t left = op->length, off = op->offset;
+                if (snprintf(bpath, sizeof(bpath), "%s/%s", base_dir,
+                             op->source) >= (int)sizeof(bpath)) {
+                    set_err(error, error_size, "unsafe_path");
+                    goto file_fail;
+                }
+                bfd = open(bpath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+                if (bfd < 0) {
+                    set_err(error, error_size, "base_mismatch");
+                    goto file_fail;
+                }
+                while (left > 0) {
+                    size_t want = sizeof(buf);
+                    if ((uint64_t)want > left)
+                        want = (size_t)left;
+                    if (pread_full(bfd, buf, want, off) != 0) {
+                        set_err(error, error_size, "base_mismatch");
+                        goto file_fail;
+                    }
+                    if (write_full(outfd, buf, want) != 0) {
+                        set_err(error, error_size, "install_failed");
+                        goto file_fail;
+                    }
+                    playos_vc_sha256_update(&fctx, buf, want);
+                    playos_vc_sha256_update(&lctx, buf, want);
+                    off += want;
+                    left -= want;
+                    written += want;
+                }
+                close(bfd);
+                bfd = -1;
+            } else {
+                unsigned char buf[GPK_CHUNK];
+                uint64_t left = op->size;
+                playos_vc_sha256_ctx octx;
+                unsigned char odig[32];
+                playos_vc_sha256_init(&octx);
+                while (left > 0) {
+                    size_t want = sizeof(buf);
+                    if ((uint64_t)want > left)
+                        want = (size_t)left;
+                    if (pread_full(fd, buf, want, insert_off) != 0) {
+                        set_err(error, error_size, "invalid_structure");
+                        goto file_fail;
+                    }
+                    if (write_full(outfd, buf, want) != 0) {
+                        set_err(error, error_size, "install_failed");
+                        goto file_fail;
+                    }
+                    playos_vc_sha256_update(&octx, buf, want);
+                    playos_vc_sha256_update(&fctx, buf, want);
+                    playos_vc_sha256_update(&lctx, buf, want);
+                    insert_off += want;
+                    left -= want;
+                    written += want;
+                }
+                playos_vc_sha256_final(&octx, odig);
+                if (memcmp(odig, op->sha, 32) != 0) {
+                    set_err(error, error_size, "hash_mismatch");
+                    goto file_fail;
+                }
+            }
+        }
+        playos_vc_sha256_final(&fctx, dig);
+        if (written != tf->size || memcmp(dig, tf->sha, 32) != 0) {
+            set_err(error, error_size, "hash_mismatch");
+            set_detail(detail, detail_size, "target file mismatch %s", tf->path);
+            goto file_fail;
+        }
+        {
+            unsigned char ld[32];
+            playos_vc_sha256_final(&lctx, ld);
+            memcpy(leaves + i * 32, ld, 32);
+        }
+        if (fchmod(outfd, (strcmp(tf->path, h.executable) == 0) ? 0755 : 0644) != 0) {
+            set_err(error, error_size, "install_failed");
+            goto file_fail;
+        }
+        {
+            int close_rc = close(outfd);
+            outfd = -1;
+            if (close_rc != 0) {
+                set_err(error, error_size, "install_failed");
+                goto file_fail;
+            }
+        }
+        if (strcmp(tf->path, "manifest.json") == 0)
+            has_manifest = 1;
+        continue;
+file_fail:
+        if (bfd >= 0) close(bfd);
+        if (outfd >= 0) close(outfd);
+        goto out;
+    }
+    if (insert_off - blobs_start != h.insert_total) {
+        set_err(error, error_size, "size_mismatch");
+        goto out;
+    }
+    {
+        unsigned char root[32];
+        if (merkle_root((unsigned char (*)[32])leaves, h.target_count, root) != 0 ||
+            memcmp(root, h.to_merkle, 32) != 0) {
+            set_err(error, error_size, "bad_merkle");
+            goto out;
+        }
+    }
+    if (!has_manifest) {
+        set_err(error, error_size, "manifest_mismatch");
+        goto out;
+    }
+    {
+        char mpath[GPD_PATH_MAX];
+        char *mb = NULL;
+        struct stat st;
+        int mfd;
+        if (snprintf(mpath, sizeof(mpath), "%s/manifest.json", dest_dir) >=
+            (int)sizeof(mpath)) {
+            set_err(error, error_size, "manifest_mismatch");
+            goto out;
+        }
+        if (stat(mpath, &st) != 0 || st.st_size < 0 ||
+            (size_t)st.st_size != h.manifest_len) {
+            set_err(error, error_size, "manifest_mismatch");
+            goto out;
+        }
+        mb = malloc(h.manifest_len + 1);
+        if (!mb) {
+            set_err(error, error_size, "manifest_mismatch");
+            goto out;
+        }
+        mfd = open(mpath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (mfd < 0 || pread_full(mfd, mb, h.manifest_len, 0) != 0) {
+            if (mfd >= 0) close(mfd);
+            free(mb);
+            set_err(error, error_size, "manifest_mismatch");
+            goto out;
+        }
+        close(mfd);
+        if (memcmp(mb, h.manifest_canon, h.manifest_len) != 0) {
+            free(mb);
+            set_err(error, error_size, "manifest_mismatch");
+            goto out;
+        }
+        free(mb);
+    }
+    gpd_fill_info(&h, info);
+    rc = 0;
+    goto out;
+
+out:
+    if (rc != 0)
+        gpd_rm_rf(dest_dir);
+    if (fd >= 0)
+        close(fd);
+    free(leaves);
+    gpd_header_free(&h);
+    return rc;
+}
+
+/* deltas-v1 index verification (mirrors catalog verification). */
+
+static int deltas_item_keys(const struct playos_verify_json *it)
+{
+    static const char *allowed[] = {"app_id", "from_version", "from_sha256",
+        "to_version", "to_sha256", "format", "size", "sha256", "url"};
+    size_t i;
+    int seen = 0;
+    if (!it || it->type != PLAYOS_VERIFY_JSON_OBJECT ||
+        it->member_count != 9)
+        return 0;
+    for (i = 0; i < it->member_count; i++) {
+        if (!gpd_key_in(it->keys[i], allowed, 9))
+            return 0;
+        seen++;
+    }
+    return seen == 9;
+}
+
+int playos_verify_deltas_index(const char *data, size_t len,
+                               const unsigned char store_key[32],
+                               const char *expected_store_id,
+                               struct playos_verify_delta_index *out,
+                               char *error, size_t error_size,
+                               char *detail, size_t detail_size)
+{
+    static const char *allowed[] = {"deltas_version", "store_id",
+        "generated_at", "items", "signature"};
+    static const char *required[] = {"deltas_version", "store_id",
+        "generated_at", "items", "signature"};
+    struct playos_verify_json *dom = NULL;
+    const struct playos_verify_json *v, *items, *sigv;
+    const char *store_id, *generated_at, *sig_b64;
+    char jerr[PLAYOS_VERIFY_ERROR_MAX + 64];
+    unsigned char sig[64];
+    size_t sig_len = 0;
+    char *canon = NULL;
+    size_t canon_len = 0;
+    size_t i;
+    int rc = -1;
+
+    if (out)
+        memset(out, 0, sizeof(*out));
+    if (error && error_size)
+        error[0] = '\0';
+    if (detail && detail_size)
+        detail[0] = '\0';
+    if (!data || !store_key) {
+        set_err(error, error_size, "invalid_deltas_index");
+        return -1;
+    }
+    if (len > PLAYOS_VERIFY_CATALOG_MAX) {
+        set_err(error, error_size, "invalid_deltas_index");
+        return -1;
+    }
+    jerr[0] = '\0';
+    if (playos_verify_json_parse(data, len, &dom, jerr, sizeof(jerr)) != 0) {
+        set_err(error, error_size, "invalid_deltas_index");
+        set_detail(detail, detail_size, "%s", jerr[0] ? jerr : "invalid deltas JSON");
+        return -1;
+    }
+    v = dom;
+    if (!v || v->type != PLAYOS_VERIFY_JSON_OBJECT ||
+        !gpd_object_keys_allowed(v, allowed, 5) || v->member_count != 5 ||
+        !gpd_object_require(v, required, 5)) {
+        set_err(error, error_size, "invalid_deltas_index");
+        set_detail(detail, detail_size, "deltas index keys invalid");
+        goto out_idx;
+    }
+    {
+        const struct playos_verify_json *dv =
+            playos_verify_json_get(v, "deltas_version");
+        if (!j_is_int(dv) || dv->integer != 1) {
+            set_err(error, error_size, "invalid_deltas_index");
+            goto out_idx;
+        }
+        store_id = j_str(playos_verify_json_get(v, "store_id"));
+        generated_at = j_str(playos_verify_json_get(v, "generated_at"));
+        if (!store_id || !store_id[0] || !generated_at ||
+            !playos_verify_timestamp(generated_at)) {
+            set_err(error, error_size, "invalid_deltas_index");
+            goto out_idx;
+        }
+    }
+    sigv = playos_verify_json_get(v, "signature");
+    if (!sigv || sigv->type != PLAYOS_VERIFY_JSON_STRING) {
+        set_err(error, error_size, "invalid_deltas_index");
+        goto out_idx;
+    }
+    items = playos_verify_json_get(v, "items");
+    if (!items || items->type != PLAYOS_VERIFY_JSON_ARRAY) {
+        set_err(error, error_size, "invalid_deltas_index");
+        goto out_idx;
+    }
+    if (items->item_count > PLAYOS_VERIFY_DELTAS_MAX_ITEMS) {
+        set_err(error, error_size, "invalid_deltas_index");
+        goto out_idx;
+    }
+    if (out) {
+        out->deltas_version = 1;
+        copy_field(out->store_id, sizeof(out->store_id), store_id);
+        copy_field(out->generated_at, sizeof(out->generated_at), generated_at);
+        if (items->item_count) {
+            out->items = calloc(items->item_count, sizeof(*out->items));
+            if (!out->items) {
+                set_err(error, error_size, "invalid_deltas_index");
+                goto out_idx;
+            }
+        }
+        out->item_count = items->item_count;
+    }
+    for (i = 0; i < items->item_count; i++) {
+        const struct playos_verify_json *it = items->items[i];
+        struct playos_verify_delta_index_item *dst = out ? &out->items[i] : NULL;
+        const char *app_id, *from_v, *from_sha, *to_v, *to_sha, *fmt, *sha, *url;
+        const struct playos_verify_json *sz;
+        if (!deltas_item_keys(it)) {
+            set_err(error, error_size, "invalid_deltas_index");
+            set_detail(detail, detail_size, "items[%zu] invalid keys", i);
+            goto out_idx;
+        }
+        app_id = j_str(playos_verify_json_get(it, "app_id"));
+        from_v = j_str(playos_verify_json_get(it, "from_version"));
+        from_sha = j_str(playos_verify_json_get(it, "from_sha256"));
+        to_v = j_str(playos_verify_json_get(it, "to_version"));
+        to_sha = j_str(playos_verify_json_get(it, "to_sha256"));
+        fmt = j_str(playos_verify_json_get(it, "format"));
+        sha = j_str(playos_verify_json_get(it, "sha256"));
+        url = j_str(playos_verify_json_get(it, "url"));
+        sz = playos_verify_json_get(it, "size");
+        if (!app_id || !playos_verify_safe_id(app_id) ||
+            !from_v || !gpd_version_ok(from_v) ||
+            !to_v || !gpd_version_ok(to_v) ||
+            !from_sha || !hex64_ok(from_sha) ||
+            !to_sha || !hex64_ok(to_sha) ||
+            !fmt || strcmp(fmt, "gpd-1") != 0 ||
+            !sha || !hex64_ok(sha) ||
+            !url || !url_ok(url) ||
+            !j_is_int(sz) || sz->integer < 1) {
+            set_err(error, error_size, "invalid_deltas_index");
+            set_detail(detail, detail_size, "items[%zu] invalid fields", i);
+            goto out_idx;
+        }
+        if (dst) {
+            copy_field(dst->app_id, sizeof(dst->app_id), app_id);
+            copy_field(dst->from_version, sizeof(dst->from_version), from_v);
+            copy_field(dst->from_sha256, sizeof(dst->from_sha256), from_sha);
+            copy_field(dst->to_version, sizeof(dst->to_version), to_v);
+            copy_field(dst->to_sha256, sizeof(dst->to_sha256), to_sha);
+            copy_field(dst->format, sizeof(dst->format), fmt);
+            copy_field(dst->sha256, sizeof(dst->sha256), sha);
+            copy_field(dst->url, sizeof(dst->url), url);
+            dst->size = (uint64_t)sz->integer;
+        }
+    }
+    sig_b64 = j_str(sigv);
+    if (!sig_b64 || !sig_b64[0] ||
+        playos_verify_base64_decode(sig_b64, sig, sizeof(sig), &sig_len) != 0 ||
+        sig_len != 64) {
+        set_err(error, error_size, "invalid_deltas_signature");
+        set_detail(detail, detail_size, "deltas index signature invalid");
+        goto out_idx;
+    }
+    if (playos_verify_json_canonical(v, "signature", &canon, &canon_len) != 0) {
+        set_err(error, error_size, "invalid_deltas_index");
+        goto out_idx;
+    }
+    if (playos_verify_ed25519(sig, (const unsigned char *)canon, canon_len,
+                              store_key) != 0) {
+        set_err(error, error_size, "invalid_deltas_signature");
+        set_detail(detail, detail_size, "deltas index signature verification failed");
+        goto out_idx;
+    }
+    if (expected_store_id && expected_store_id[0] &&
+        strcmp(expected_store_id, store_id) != 0) {
+        set_err(error, error_size, "invalid_deltas_signature");
+        set_detail(detail, detail_size, "deltas store_id mismatch");
+        goto out_idx;
+    }
+    if (out) {
+        char *full = NULL;
+        size_t full_len = 0;
+        if (playos_verify_json_canonical(v, NULL, &full, &full_len) != 0) {
+            set_err(error, error_size, "invalid_deltas_index");
+            goto out_idx;
+        }
+        out->canonical = full;
+        out->canonical_len = full_len;
+    }
+    rc = 0;
+out_idx:
+    free(canon);
+    playos_verify_json_free(dom);
+    if (rc != 0 && out)
+        playos_verify_delta_index_free(out);
     return rc;
 }

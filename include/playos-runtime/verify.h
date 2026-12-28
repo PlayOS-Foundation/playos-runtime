@@ -25,6 +25,10 @@ extern "C" {
 
 #define PLAYOS_VERIFY_HEADER_MAX    (16u * 1024u * 1024u)
 #define PLAYOS_VERIFY_CATALOG_MAX   (4u * 1024u * 1024u)
+#define PLAYOS_VERIFY_DELTA_HEADER_MAX (16u * 1024u * 1024u)
+#define PLAYOS_VERIFY_DELTA_MAX_FILES 4096u
+#define PLAYOS_VERIFY_DELTA_MAX_OPS 1000000u
+#define PLAYOS_VERIFY_DELTAS_MAX_ITEMS 4096u
 #define PLAYOS_VERIFY_MANIFEST_MAX  (64u * 1024u)
 #define PLAYOS_VERIFY_ERROR_MAX     64
 #define PLAYOS_VERIFY_DETAIL_MAX    256
@@ -195,6 +199,89 @@ int playos_verify_gpk_extract(const char *gpk_path, const char *dest_dir,
                               struct playos_verify_gpk *info,
                               char *error, size_t error_size,
                               char *detail, size_t detail_size);
+
+/* ── Delta packages (.gpd) and deltas-v1 index (Sprint 132) ────────── */
+
+struct playos_verify_delta {
+    char     app_id[PLAYOS_VERIFY_APP_ID_MAX];
+    char     from_version[PLAYOS_VERIFY_VERSION_MAX];
+    char     to_version[PLAYOS_VERIFY_VERSION_MAX];
+    char     from_sha256[PLAYOS_VERIFY_SHA256_MAX];
+    char     to_sha256[PLAYOS_VERIFY_SHA256_MAX];
+    char     architecture[PLAYOS_VERIFY_ALG_MAX];
+    int      api_version;
+    uint64_t payload_size;
+    size_t   file_count;
+};
+
+struct playos_verify_delta_index_item {
+    char     app_id[PLAYOS_VERIFY_APP_ID_MAX];
+    char     from_version[PLAYOS_VERIFY_VERSION_MAX];
+    char     from_sha256[PLAYOS_VERIFY_SHA256_MAX];
+    char     to_version[PLAYOS_VERIFY_VERSION_MAX];
+    char     to_sha256[PLAYOS_VERIFY_SHA256_MAX];
+    char     format[PLAYOS_VERIFY_ALG_MAX];
+    uint64_t size;
+    char     sha256[PLAYOS_VERIFY_SHA256_MAX];
+    char     url[PLAYOS_VERIFY_URL_MAX];
+};
+
+struct playos_verify_delta_index {
+    int    deltas_version;
+    char   store_id[PLAYOS_VERIFY_ID_MAX];
+    char   generated_at[32];
+    struct playos_verify_delta_index_item *items;
+    size_t item_count;
+    char  *canonical;
+    size_t canonical_len;
+};
+
+void playos_verify_delta_free(struct playos_verify_delta *info);
+void playos_verify_delta_index_free(struct playos_verify_delta_index *idx);
+
+/**
+ * Verify a .gpd container structure/header/signature/insert blobs and
+ * compatibility. Returns 0 on success, -1 with a canonical delta error code.
+ */
+int playos_verify_delta(const char *delta_path,
+                        const unsigned char platform_key[32],
+                        int max_api_version,
+                        const char *expected_arch,
+                        struct playos_verify_delta *info,
+                        char *error, size_t error_size,
+                        char *detail, size_t detail_size);
+
+/**
+ * Verify a .gpd delta against an installed base directory, apply recipes into
+ * dest_dir, verify target files/Merkle/canonical manifest and expected
+ * catalog/entitlement bindings. dest_dir is removed on failure. Writes
+ * manifest executable 0755, other files 0644, directories 0755.
+ */
+int playos_verify_delta_apply(const char *delta_path,
+                              const char *base_dir,
+                              const char *dest_dir,
+                              const unsigned char platform_key[32],
+                              int max_api_version,
+                              const char *expected_arch,
+                              const char *expect_app_id,
+                              const char *expect_from_version,
+                              const char *expect_to_version,
+                              const char *expect_target_pkg_sha256,
+                              const char *expect_base_pkg_sha256,
+                              struct playos_verify_delta *info,
+                              char *error, size_t error_size,
+                              char *detail, size_t detail_size);
+
+/**
+ * Parse and verify a signed deltas-v1 document with the store key.
+ * Errors: invalid_deltas_index or invalid_deltas_signature.
+ */
+int playos_verify_deltas_index(const char *data, size_t len,
+                               const unsigned char store_key[32],
+                               const char *expected_store_id,
+                               struct playos_verify_delta_index *out,
+                               char *error, size_t error_size,
+                               char *detail, size_t detail_size);
 
 /* ── Store catalog verification ────────────────────────────────────── */
 
