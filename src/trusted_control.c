@@ -24,8 +24,25 @@
 
 /** Default control socket path. */
 #define PLAYOS_NET_FIELDS_MAX 320
-#ifndef CONTROL_SOCK_PATH
-#define CONTROL_SOCK_PATH "/run/playos/control.sock"
+#ifdef CONTROL_SOCK_PATH
+/* Compile-time override (host tests). */
+static const char *
+control_sock_path(void)
+{
+    return CONTROL_SOCK_PATH;
+}
+#else
+/* Sprint 135: PlayOS session honours PLAYOS_RUNTIME_DIR (default /run/playos).
+ * All callers go through this resolver so the device default is unchanged. */
+static const char *
+control_sock_path(void)
+{
+    static char path[512];
+    const char *dir = getenv("PLAYOS_RUNTIME_DIR");
+    snprintf(path, sizeof(path), "%s/control.sock",
+             (dir && dir[0]) ? dir : "/run/playos");
+    return path;
+}
 #endif
 
 /** Max frame buffer: header + 64 KiB body. */
@@ -46,10 +63,10 @@ static int
 send_and_recv(struct playos_ipc_message *msg, char *buf, size_t bufsz)
 {
     int ret = -1;
-    int fd = playos_ipc_client_connect(CONTROL_SOCK_PATH);
+    int fd = playos_ipc_client_connect(control_sock_path());
     if (fd < 0) {
         fprintf(stderr, "[E] trusted_control: connect to %s failed: %s\n",
-                CONTROL_SOCK_PATH, strerror(errno));
+                control_sock_path(), strerror(errno));
         goto done;
     }
 
@@ -116,10 +133,10 @@ static int
 send_only(struct playos_ipc_message *msg)
 {
     int ret = -1;
-    int fd = playos_ipc_client_connect(CONTROL_SOCK_PATH);
+    int fd = playos_ipc_client_connect(control_sock_path());
     if (fd < 0) {
         fprintf(stderr, "[E] trusted_control: connect to %s failed: %s\n",
-                CONTROL_SOCK_PATH, strerror(errno));
+                control_sock_path(), strerror(errno));
         return -1;
     }
 
@@ -137,7 +154,7 @@ send_only(struct playos_ipc_message *msg)
 int
 playos_trusted_connect(void)
 {
-    return playos_ipc_client_connect(CONTROL_SOCK_PATH);
+    return playos_ipc_client_connect(control_sock_path());
 }
 
 void
@@ -150,10 +167,10 @@ playos_trusted_disconnect(int fd)
 int
 playos_trusted_register_shell(void)
 {
-    int fd = playos_ipc_client_connect(CONTROL_SOCK_PATH);
+    int fd = playos_ipc_client_connect(control_sock_path());
     if (fd < 0) {
         fprintf(stderr, "[E] trusted_control: shell register connect to %s failed: %s\n",
-                CONTROL_SOCK_PATH, strerror(errno));
+                control_sock_path(), strerror(errno));
         return -1;
     }
 
