@@ -2,6 +2,8 @@
 
 > **Implementation status:** 🟢 Protocol XML, the trusted control-socket client (`libplayos-trusted`), the shared durable store (`libplayos-store`, Sprint 102 / ADR-0023) and the package/catalog verification library (`libplayos-verify`, Sprint 24). `protocols/playos-v1.xml` defines the private Wayland interfaces; `src/trusted_control.c` builds `libplayos-trusted`; `src/store.c` + `include/playos-runtime/store.h` build `libplayos-store`. The IPC framing sources it links against live in `playos-init/ipc/` (canonical, also mirrored under `playos-refdistro/src/playos-init/ipc/`).
 
+`src/trusted_control.c` resolves the control socket from `PLAYOS_RUNTIME_DIR` (default `/run/playos/control.sock`; a compile-time `CONTROL_SOCK_PATH` override for tests wins first) — Sprint 135 session support.
+
 This repository defines the **internal runtime protocols** — the Wayland protocol XML and IPC message types that connect `playos-init`, `playos-compositor`, `playos-shell`, and `playos-overlay`. Games do not use this directly; they go through `libplayos` (see `playos-platform-api`).
 
 ## Specification Reference
