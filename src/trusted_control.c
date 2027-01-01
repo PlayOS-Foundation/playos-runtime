@@ -1429,3 +1429,33 @@ playos_trusted_set_active_profile(int fd, const char *id, char *json_buf,
     return profile_request(PLAYOS_IPC_TYPE_SET_ACTIVE_PROFILE, fields,
                            json_buf, bufsz);
 }
+
+/* ── Removable storage (Sprint 140) ───────────────────────────────── */
+
+int
+playos_trusted_eject_removable(int fd, char *reason, size_t reason_sz)
+{
+    struct playos_ipc_message msg;
+    char buf[256] = {0};
+    int ret;
+
+    (void)fd;
+    if (reason && reason_sz)
+        reason[0] = '\0';
+    memset(&msg, 0, sizeof(msg));
+    if (playos_ipc_message_from_type(PLAYOS_IPC_PROTOCOL_VERSION,
+                                     PLAYOS_IPC_TYPE_EJECT_REMOVABLE, NULL,
+                                     &msg) != 0)
+        return -1;
+
+    ret = send_and_recv(&msg, buf, sizeof(buf));
+    playos_ipc_message_free(&msg);
+    if (ret != 0)
+        return -1;
+    if (strstr(buf, "\"accepted\":true") != NULL)
+        return 0;
+    extract_reason(buf, reason, reason_sz);
+    if (reason && reason_sz && !reason[0])
+        snprintf(reason, reason_sz, "failed");
+    return -1;
+}

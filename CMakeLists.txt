@@ -148,6 +148,27 @@ if(BUILD_TESTS)
     endif()
     add_test(NAME hwpolicy-client COMMAND test-hwpolicy-client)
 
+    # Sprint 140: EjectRemovable client wrapper against a fake server.
+    add_executable(test-eject-removable-client
+        tests/test_eject_removable_client.c
+        src/trusted_control.c
+        ${PLAYOS_IPC_DIR}/ipc_framing.c
+        ${PLAYOS_IPC_DIR}/ipc_client.c
+    )
+    target_include_directories(test-eject-removable-client PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${PLAYOS_IPC_DIR}
+    )
+    target_compile_definitions(test-eject-removable-client PRIVATE
+        _POSIX_C_SOURCE=200809L
+        _DEFAULT_SOURCE
+        CONTROL_SOCK_PATH=\"/tmp/playos-eject-test.sock\"
+    )
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(test-eject-removable-client PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    endif()
+    add_test(NAME eject-removable-client COMMAND test-eject-removable-client)
+
     # Sprint 114: Dev* companion client wrappers against a fake server.
     add_executable(test-dev-client
         tests/test_dev_client.c

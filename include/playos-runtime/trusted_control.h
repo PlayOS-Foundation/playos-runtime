@@ -52,6 +52,8 @@ void playos_trusted_disconnect(int fd);
 #define PLAYOS_TRUSTED_EVENT_INSTALL_COMPLETE          "InstallComplete"
 #define PLAYOS_TRUSTED_EVENT_INSTALL_ERROR             "InstallError"
 #define PLAYOS_TRUSTED_EVENT_UPDATE_ERROR              "UpdateError"
+/* S140: removable SD card state changed (same object as QueryStatus.removable) */
+#define PLAYOS_TRUSTED_EVENT_REMOVABLE_STORAGE_CHANGED "RemovableStorageChanged"
 
 /**
  * Register this process as the persistent shell event listener.
@@ -259,6 +261,21 @@ int playos_trusted_set_perf_profile(int fd, int profile);
 int playos_trusted_set_hardware_policy(int fd, const char *field,
                                        const char *value, char *reason,
                                        size_t reason_sz);
+
+/**
+ * Safely eject the removable SD card via IPC (Sprint 140).
+ *
+ * Sends: {"v":1,"type":"EjectRemovable"}
+ * Reply: {"type":"EjectRemovable","accepted":true} or
+ *        {"type":"EjectRemovable","accepted":false,"reason":"..."}.
+ *
+ * @param fd         Connected socket fd (reserved; the client connects itself).
+ * @param reason     Optional buffer for the rejection reason
+ *                   (no_card | busy | failed).
+ * @param reason_sz  Size of reason.
+ * @return           0 when init unmounted the card, -1 otherwise.
+ */
+int playos_trusted_eject_removable(int fd, char *reason, size_t reason_sz);
 
 /* ── Developer companion (Sprint 114, dev images only) ───────────────────
  * Synchronous on the control connection. `DevStatus` copies DevStatusReport
