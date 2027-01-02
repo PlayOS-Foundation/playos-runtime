@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * playos-runtime/src/verify_sha256.c — Self-contained SHA-256 + HMAC-SHA256
  *

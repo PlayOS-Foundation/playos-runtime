@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * test_dev_client.c — Sprint 114 trusted-control developer companion wrappers.
  */

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * test_hwpolicy_client.c — Sprint 98 trusted-control hardware-policy wrapper.
  *

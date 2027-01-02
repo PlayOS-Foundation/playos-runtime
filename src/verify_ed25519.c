@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * playos-runtime/src/verify_ed25519.c — Ed25519 (S12-T8)
  *

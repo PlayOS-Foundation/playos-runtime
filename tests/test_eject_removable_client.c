@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * test_eject_removable_client.c — Sprint 140 trusted-control eject wrapper.
  *

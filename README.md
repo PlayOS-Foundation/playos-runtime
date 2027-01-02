@@ -36,3 +36,7 @@ wayland-scanner client-header protocols/playos-v1.xml gen/playos-v1-client.h
 wayland-scanner server-header protocols/playos-v1.xml gen/playos-v1-server.h
 wayland-scanner private-code  protocols/playos-v1.xml gen/playos-v1.c
 ```
+
+## License
+
+Licensed under **MIT** — see [`LICENSE`](LICENSE): No third-party code is bundled; see NOTICE.

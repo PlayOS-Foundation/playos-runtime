@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * playos-runtime/tests/test_trusted_control.c — S12-T6 control socket
  *

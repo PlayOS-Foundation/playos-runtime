@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * verify_crypto.h — internal crypto primitives for libplayos-verify (S24).
  *

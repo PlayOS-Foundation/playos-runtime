@@ -1,3 +1,5 @@
+> **License:** see [`README.md`](README.md) `## License`, `LICENSE` and `NOTICE`/`THIRD_PARTY_NOTICES.md`.
+
 # AGENTS.md — playos-runtime
 
 > **Implementation status:** 🟢 Protocol XML, the trusted control-socket client (`libplayos-trusted`), the shared durable store (`libplayos-store`, Sprint 102 / ADR-0023) and the package/catalog verification library (`libplayos-verify`, Sprint 24). `protocols/playos-v1.xml` defines the private Wayland interfaces; `src/trusted_control.c` builds `libplayos-trusted`; `src/store.c` + `include/playos-runtime/store.h` build `libplayos-store`. The IPC framing sources it links against live in `playos-init/ipc/` (canonical, also mirrored under `playos-refdistro/src/playos-init/ipc/`).

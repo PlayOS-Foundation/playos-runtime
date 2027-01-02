@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Host + fault-injection tests for libplayos-store (Sprint 102). */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE

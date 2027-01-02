@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * test_bt_client.c — Sprint 99 trusted-control Bluetooth bridge wrappers.
  */

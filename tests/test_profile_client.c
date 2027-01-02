@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * test_profile_client.c — Sprint 21 trusted-control profile wrappers.
  *
